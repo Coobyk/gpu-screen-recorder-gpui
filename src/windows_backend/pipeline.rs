@@ -1,12 +1,12 @@
 //! Orchestrates the native Windows capture, encode, mux, replay and RTMP pipeline.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::fs::OpenOptions;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -21,7 +21,8 @@ use super::replay::{self, ReplayBuffer};
 use super::rtmp::RtmpPublisher;
 use super::types::{
     AAC_LC_48KHZ_STEREO_ASC, AUDIO_CHANNELS, AUDIO_SAMPLE_RATE, CaptureRequest, CapturedAudioChunk,
-    EncodedAudioPacket, EncodedVideoCodec, EncodedVideoPacket, HNS_PER_SEC, StreamConfig,
+    EncodedAudioPacket, EncodedVideoCodec, EncodedVideoPacket, HNS_PER_SEC, ReplayEvent,
+    StreamConfig,
 };
 use crate::gsr::{RecorderExit, RunMode};
 
@@ -60,6 +61,7 @@ struct PipelineShared {
     paused_flag: Arc<AtomicBool>,
     paused_offset_100ns: Arc<AtomicI64>,
     save_replay_count: Arc<AtomicU64>,
+    replay_events: Arc<Mutex<VecDeque<ReplayEvent>>>,
 }
 
 /// A running native Windows recorder.
@@ -82,6 +84,7 @@ impl WindowsRecorder {
             paused_flag: Arc::new(AtomicBool::new(false)),
             paused_offset_100ns: Arc::new(AtomicI64::new(0)),
             save_replay_count: Arc::new(AtomicU64::new(0)),
+            replay_events: Arc::new(Mutex::new(VecDeque::new())),
         };
         let thread_shared = shared.clone();
         let (startup_tx, startup_rx) = mpsc::sync_channel::<Result<(), String>>(1);
@@ -117,6 +120,17 @@ impl WindowsRecorder {
     /// Requests that the current replay buffer is written to disk.
     pub fn save_replay(&self) {
         self.shared.save_replay_count.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Drains replay-save completion notifications produced since the last call.
+    #[allow(dead_code)]
+    pub fn drain_replay_events(&self) -> Vec<ReplayEvent> {
+        let mut events = self
+            .shared
+            .replay_events
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        events.drain(..).collect()
     }
 
     fn join_thread(&mut self, wait: bool) -> Option<RecorderExit> {
@@ -228,7 +242,7 @@ struct PipelineState {
     muxer: Option<OutputMuxer>,
     rtmp: Option<RtmpPublisher>,
     replay_buffer: Option<ReplayBuffer>,
-    replay_savers: Vec<JoinHandle<Result<(), String>>>,
+    replay_savers: Vec<JoinHandle<Result<PathBuf, String>>>,
     reserved_replay_paths: HashSet<PathBuf>,
     last_replay_save_count: u64,
     pending_packets: Vec<PendingPacket>,
@@ -556,10 +570,17 @@ impl PipelineState {
 
         let saver = thread::Builder::new()
             .name("gsr-win-replay-save".to_owned())
-            .spawn(move || replay::save_snapshot(snapshot, &output_path, &container, &config));
+            .spawn(move || {
+                let result = replay::save_snapshot(snapshot, &output_path, &container, &config);
+                result.map(|()| output_path)
+            });
         match saver {
             Ok(handle) => self.replay_savers.push(handle),
-            Err(err) => eprintln!("warning: failed to spawn replay saver thread: {err}"),
+            Err(err) => {
+                let error = format!("failed to spawn replay saver thread: {err}");
+                eprintln!("warning: {error}");
+                self.push_replay_event(ReplayEvent::Failed { error });
+            }
         }
     }
 
@@ -588,7 +609,7 @@ impl PipelineState {
         while index < self.replay_savers.len() {
             if self.replay_savers[index].is_finished() {
                 let handle = self.replay_savers.swap_remove(index);
-                Self::log_replay_save_result(handle);
+                self.record_replay_save_result(handle);
             } else {
                 index += 1;
             }
@@ -596,17 +617,34 @@ impl PipelineState {
     }
 
     fn join_replay_savers(&mut self) {
-        for handle in self.replay_savers.drain(..) {
-            Self::log_replay_save_result(handle);
+        let handles = std::mem::take(&mut self.replay_savers);
+        for handle in handles {
+            self.record_replay_save_result(handle);
         }
     }
 
-    fn log_replay_save_result(handle: JoinHandle<Result<(), String>>) {
-        match handle.join() {
-            Ok(Ok(())) => {}
-            Ok(Err(err)) => eprintln!("warning: failed to save replay: {err}"),
-            Err(_) => eprintln!("warning: replay saver thread panicked"),
-        }
+    fn push_replay_event(&self, event: ReplayEvent) {
+        self.shared
+            .replay_events
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push_back(event);
+    }
+
+    fn record_replay_save_result(&self, handle: JoinHandle<Result<PathBuf, String>>) {
+        let event = match handle.join() {
+            Ok(Ok(path)) => ReplayEvent::Completed { path },
+            Ok(Err(error)) => {
+                eprintln!("warning: failed to save replay: {error}");
+                ReplayEvent::Failed { error }
+            }
+            Err(_) => {
+                let error = "replay saver thread panicked".to_owned();
+                eprintln!("warning: {error}");
+                ReplayEvent::Failed { error }
+            }
+        };
+        self.push_replay_event(event);
     }
 
     fn finish(&mut self) -> Result<(), String> {

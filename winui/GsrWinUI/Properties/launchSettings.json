@@ -1,0 +1,10 @@
+{
+  "profiles": {
+    "GsrWinUI (Package)": {
+      "commandName": "MsixPackage"
+    },
+    "GsrWinUI (Unpackaged)": {
+      "commandName": "Project"
+    }
+  }
+}

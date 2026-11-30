@@ -140,18 +140,17 @@ pub fn checkbox(
                 .h(px(16.))
                 .rounded_sm()
                 .border_1()
-                .border_color(if checked { theme::ACCENT } else { theme::BORDER })
+                .border_color(if checked {
+                    theme::ACCENT
+                } else {
+                    theme::BORDER
+                })
                 .bg(if checked { theme::ACCENT } else { theme::FIELD })
                 .text_xs()
                 .text_color(theme::TEXT)
                 .child(if checked { "\u{2713}" } else { "" }),
         )
-        .child(
-            div()
-                .text_sm()
-                .text_color(theme::TEXT)
-                .child(text.into()),
-        )
+        .child(div().text_sm().text_color(theme::TEXT).child(text.into()))
         .on_click(on_click)
         .into_any_element()
 }

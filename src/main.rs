@@ -1,47 +1,23 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! Entry point.
-//!
-//! Mirrors the Qt frontend's `main()`: refuse to run as root, read the config,
-//! probe `gpu-screen-recorder`, run the startup validation, then bring up the
-//! tray, the global-shortcut portal and the window that hosts the four pages.
+//! Entry point for the Rune frontend.
 
-mod actions;
-mod app;
 mod config;
 mod events;
 mod gsr;
-mod notify;
-mod shortcuts;
-mod text_input;
-mod theme;
-mod tray;
-mod widgets;
+mod rune_ui;
 #[cfg(windows)]
 mod windows_backend;
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
-use gpui::{
-    App, Bounds, Context, Global, IntoElement, QuitMode, Render, SharedString, Window,
-    WindowBounds, WindowOptions, div, prelude::*, px, size,
-};
-
-use crate::app::GsrApp;
-use crate::events::{EventChannel, ShortcutId};
 use crate::gsr::{DisplayServer, GpuVendor, GsrInfo, GsrInfoExitStatus};
-use crate::tray::TrayState;
 
-/// Application id (reverse-DNS of coobyk.com), used as the Wayland app id and
-/// to match the installed `.desktop` file. The Qt frontend used the upstream
-/// author's namespace; this rewrite lives under its own.
 const APP_ID: &str = "com.coobyk.gpu_screen_recorder";
 
-/// Set by the termination signals and drained by the UI pump, which then runs
-/// the same graceful shutdown as the tray's "Exit".
-static TERMINATE_REQUESTED: AtomicBool = AtomicBool::new(false);
+pub(crate) static TERMINATE_REQUESTED: AtomicBool = AtomicBool::new(false);
 static SHUTDOWN_PUMP_ACTIVE: AtomicBool = AtomicBool::new(false);
 static SHUTDOWN_COMPLETED: AtomicBool = AtomicBool::new(false);
 static SHUTDOWN_LOCK: Mutex<()> = Mutex::new(());
@@ -72,7 +48,6 @@ fn wait_for_shutdown_completion(timeout: Duration) -> bool {
     if !SHUTDOWN_PUMP_ACTIVE.load(Ordering::SeqCst) {
         return SHUTDOWN_COMPLETED.load(Ordering::SeqCst);
     }
-
     while !SHUTDOWN_COMPLETED.load(Ordering::SeqCst) {
         if !SHUTDOWN_PUMP_ACTIVE.load(Ordering::SeqCst) {
             return false;
@@ -94,22 +69,17 @@ fn wait_for_shutdown_completion(timeout: Duration) -> bool {
 
 #[cfg(unix)]
 extern "C" fn request_termination(_signal: libc::c_int) {
-    // Only async-signal-safe work: flipping an atomic.
     TERMINATE_REQUESTED.store(true, Ordering::SeqCst);
 }
 
 #[cfg(windows)]
 unsafe extern "system" fn request_termination(ctrl_type: u32) -> windows_core::BOOL {
     use windows::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT};
-
     if matches!(
         ctrl_type,
         CTRL_C_EVENT | CTRL_BREAK_EVENT | CTRL_CLOSE_EVENT
     ) {
         TERMINATE_REQUESTED.store(true, Ordering::SeqCst);
-        // Windows gives a close handler only a small budget before it kills the
-        // process. Use most of that budget to let the UI pump stop and finalize
-        // the recorder, but never wait forever when no pump is running.
         let completed = wait_for_shutdown_completion(Duration::from_secs(4));
         windows_core::BOOL(if completed { 1 } else { 0 })
     } else {
@@ -117,11 +87,6 @@ unsafe extern "system" fn request_termination(ctrl_type: u32) -> windows_core::B
     }
 }
 
-/// Turns Ctrl+C and `kill` into an orderly shutdown instead of an abrupt exit,
-/// so a running recording is finalized and the config is written out.
-///
-/// Installed only once the main window exists: the startup-error window has no
-/// pump to drain the flag, so it keeps the default (terminating) disposition.
 #[cfg(unix)]
 fn install_termination_handler() {
     let handler = request_termination as *const () as libc::sighandler_t;
@@ -132,36 +97,24 @@ fn install_termination_handler() {
     }
 }
 
-/// Win32 console control events are the closest equivalent to the Unix signal
-/// handlers above. The handler waits briefly for the UI pump to finalize the
-/// recording; if no pump is active or the bounded wait expires, returning false
-/// lets Windows use its normal terminating disposition instead of hanging.
 #[cfg(windows)]
 fn install_termination_handler() {
     use windows::Win32::System::Console::SetConsoleCtrlHandler;
-
     if let Err(err) = unsafe { SetConsoleCtrlHandler(Some(request_termination), true) } {
         eprintln!("warning: failed to install console control handler: {err}");
     }
 }
 
-/// Keeps the portal session alive for the process' lifetime.
-///
-/// `ShortcutService` closes the D-Bus session when dropped, and the closure
-/// passed to `Application::run` returns before the event loop starts, so the
-/// service has to live in a global instead of a local.
-struct Shortcuts(#[allow(dead_code)] shortcuts::ShortcutService);
-
-impl Global for Shortcuts {}
-
 fn main() {
-    // The Qt frontend pins the C locale so that `sscanf`/`atoi` parsing of the
-    // `gpu-screen-recorder --info` output is locale independent. Numeral parsing
-    // in Rust is already locale independent, but the neighbouring C libraries
-    // loaded into the process (fontconfig, xkbcommon) still consult it.
     #[cfg(unix)]
     unsafe {
         libc::setlocale(libc::LC_ALL, c"C".as_ptr());
+    }
+
+    if let Err(err) =
+        rune_notify::register(&rune_notify::Identity::new(APP_ID, "GPU Screen Recorder"))
+    {
+        eprintln!("warning: failed to register notification identity: {err}");
     }
 
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -184,128 +137,17 @@ fn main() {
     }
 
     let startup_error = validate_startup(&gsr_info, gsr_status, flatpak);
-
-    gpui_platform::application().run(move |cx: &mut App| {
-        // The window close is routed through the pump's graceful shutdown, so
-        // the app must also be able to end explicitly (the tray's "Exit" item,
-        // the termination signals, or the error dialog). `LastWindowClosed` is
-        // the safety net: if a close ever gets through without the pump running
-        // (the callback is not reliable on every backend), the process exits
-        // instead of lingering with no window and no way to reach it.
-        cx.set_quit_mode(QuitMode::LastWindowClosed);
-
-        // Backspace, arrows, clipboard and select-all inside the text fields.
-        text_input::bind_keys(cx);
-
-        if let Some(error) = startup_error {
-            open_error_window(cx, error);
-            return;
-        }
-
+    if startup_error.is_none() {
         install_termination_handler();
+    }
 
-        let events = EventChannel::new();
-        let tray_state = Arc::new(Mutex::new(TrayState::default()));
-        let tray_handle = tray::spawn(tray_state.clone(), events.sender.clone());
-        let notifier = notify::spawn();
-
-        // Wayland uses the global-shortcut portal while Windows uses native
-        // Win32 hotkeys; on X11 the Qt frontend never registered shortcuts either.
-        if matches!(
-            gsr_info.system_info.display_server,
-            DisplayServer::Wayland | DisplayServer::Windows
-        ) {
-            let service = shortcuts::spawn(events.sender.clone());
-            service.bind(ShortcutId::ALL);
-            cx.set_global(Shortcuts(service));
-        }
-
-        let app = cx.new(|cx| {
-            GsrApp::new(
-                config,
-                config_empty,
-                gsr_info,
-                events,
-                tray_state,
-                tray_handle,
-                notifier,
-                cx,
-            )
-        });
-
-        let bounds = Bounds::centered(None, size(px(640.), px(760.)), cx);
-        let _window = cx
-            .open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(560.), px(640.))),
-                    app_id: Some(APP_ID.to_owned()),
-                    // Launched by the daemon (tray-less session startup): come
-                    // up without stealing focus from whatever the user is doing.
-                    focus: !launched_by_daemon,
-                    ..Default::default()
-                },
-                |window, cx| {
-                    // A close request from the compositor (the window's "X", or
-                    // a desktop keybinding such as Hyprland's SUPER+W) runs the
-                    // same orderly shutdown as the tray's "Exit": the recorder
-                    // is stopped so the file is finalized, the config is written
-                    // and the app quits.
-                    //
-                    // The window is not hidden instead because GPUI has no
-                    // `hide()` on Linux and its `minimize_window()` is a no-op
-                    // under compositors that ignore `xdg_toplevel.set_minimized`
-                    // (Hyprland, sway), which left the window on screen and the
-                    // process running with no obvious way out.
-                    //
-                    // Deferred to the pump rather than running the shutdown
-                    // here: `cx.quit()` does not take effect when called from
-                    // inside the platform's close callback, and the window must
-                    // survive until the pump (which is bound to it) has run.
-                    window.on_window_should_close(cx, |_window, _cx| {
-                        TERMINATE_REQUESTED.store(true, Ordering::SeqCst);
-                        false
-                    });
-
-                    // Out-of-band threads (tray, portal, notifications) cannot
-                    // touch GPUI state, so a foreground task drains their channel
-                    // and advances the recorder timers. It is detached because a
-                    // dropped `Task` is cancelled.
-                    let pump_app = app.downgrade();
-                    window
-                        .spawn(cx, async move |cx| {
-                            let Ok(timer) = cx.update(|_, cx| cx.background_executor().clone())
-                            else {
-                                return;
-                            };
-                            set_shutdown_pump_active(true);
-                            loop {
-                                timer.timer(Duration::from_millis(200)).await;
-                                let Ok(true) = cx.update(|window, cx| {
-                                    let Some(app) = pump_app.upgrade() else {
-                                        return false;
-                                    };
-                                    if TERMINATE_REQUESTED.swap(false, Ordering::SeqCst) {
-                                        app.update(cx, |app, cx| app.shutdown(cx));
-                                    } else {
-                                        app.update(cx, |app, cx| app.pump(window, cx));
-                                    }
-                                    true
-                                }) else {
-                                    break;
-                                };
-                            }
-                            set_shutdown_pump_active(false);
-                        })
-                        .detach();
-
-                    app
-                },
-            )
-            .expect("failed to open the application window");
-
-        cx.activate(true);
-    });
+    rune_ui::run(
+        config,
+        config_empty,
+        gsr_info,
+        startup_error,
+        launched_by_daemon,
+    );
 }
 
 /// The Qt frontend's `gsr_startup_validation`: every failure is reported to the
@@ -314,15 +156,13 @@ fn validate_startup(
     gsr_info: &GsrInfo,
     status: GsrInfoExitStatus,
     flatpak: bool,
-) -> Option<(SharedString, SharedString)> {
-    let error = |message: String| Some((SharedString::from("GPU Screen Recorder"), message.into()));
+) -> Option<(String, String)> {
+    let error = |message: String| Some(("GPU Screen Recorder".to_owned(), message));
 
     match status {
         GsrInfoExitStatus::Ok => {}
         GsrInfoExitStatus::FailedToRunCommand => {
             let command = if flatpak {
-                // `com.dec05eba.gpu_screen_recorder` here is the *backend's*
-                // Flatpak app id on Flathub, not this app's id: leave it alone.
                 "flatpak run --command=gpu-screen-recorder \
                  com.dec05eba.gpu_screen_recorder -w screen -f 60 -o video.mp4"
             } else {
@@ -354,7 +194,6 @@ fn validate_startup(
                     .to_owned(),
             );
         }
-
         let codecs = &gsr_info.supported_video_codecs;
         if !(codecs.h264 || codecs.h264_software || codecs.hevc) {
             return error(
@@ -386,55 +225,4 @@ fn validate_startup(
     }
 
     None
-}
-
-/// The `QMessageBox::critical` calls from the Qt frontend, as a window that
-/// quits the application once it is dismissed.
-fn open_error_window(cx: &mut App, error: (SharedString, SharedString)) {
-    let bounds = Bounds::centered(None, size(px(460.), px(240.)), cx);
-    let _window = cx.open_window(
-        WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(460.), px(240.))),
-            app_id: Some(APP_ID.to_owned()),
-            ..Default::default()
-        },
-        move |window, cx| {
-            window.on_window_should_close(cx, |_window, cx| {
-                cx.quit();
-                true
-            });
-            cx.new(|_| StartupErrorView {
-                title: error.0,
-                message: error.1,
-            })
-        },
-    );
-}
-
-struct StartupErrorView {
-    title: SharedString,
-    message: SharedString,
-}
-
-impl Render for StartupErrorView {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .size_full()
-            .p_4()
-            .bg(theme::BG)
-            .text_color(theme::TEXT)
-            .child(widgets::heading(self.title.clone()))
-            .child(div().flex_1().text_sm().child(self.message.clone()))
-            .child(div().flex().flex_row().justify_end().child(widgets::button(
-                "startup-error-ok",
-                "OK",
-                widgets::ButtonKind::Primary,
-                true,
-                |_event, _window, cx| cx.quit(),
-            )))
-    }
 }

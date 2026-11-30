@@ -1,0 +1,28 @@
+<Wix
+  xmlns="http://wixtoolset.org/schemas/v4/wxs"
+  xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal">
+
+  <Bundle
+    Name="GPU Screen Recorder"
+    Manufacturer="Coobyk"
+    Version="$(ProductVersion)"
+    UpgradeCode="beeadfa2-bfb8-460b-a630-49e51ee0da00"
+    AboutUrl="https://github.com/Coobyk/gpu-screen-recorder-gpui"
+    HelpUrl="https://github.com/Coobyk/gpu-screen-recorder-gpui">
+
+    <BootstrapperApplication>
+      <bal:WixStandardBootstrapperApplication
+        Theme="hyperlinkLicense"
+        LicenseUrl="https://github.com/Coobyk/gpu-screen-recorder-gpui/blob/main/LICENSE" />
+    </BootstrapperApplication>
+
+    <Chain>
+      <MsiPackage
+        Id="GpuScreenRecorderMsi"
+        DisplayName="GPU Screen Recorder"
+        SourceFile="!(bindpath.Msi)\gpu-screen-recorder-gpui-$(ProductVersion)-windows-x64.msi"
+        ForcePerMachine="yes"
+        Visible="no" />
+    </Chain>
+  </Bundle>
+</Wix>

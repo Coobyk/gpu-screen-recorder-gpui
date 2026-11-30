@@ -1,1 +1,6 @@
 /target
+winui/**/bin/
+winui/**/obj/
+
+packaging/windows/**/bin/
+packaging/windows/**/obj/

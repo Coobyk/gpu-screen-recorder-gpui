@@ -262,11 +262,20 @@ jobs:
   windows:
     name: Windows x86_64
     needs: bump
-    runs-on: windows-latest
+    runs-on: windows-2025
+    env:
+      WINUI_PUBLISH_DIR: ${{ github.workspace }}/artifacts/winui-publish
+      WINDOWS_PAYLOAD_DIR: ${{ github.workspace }}/artifacts/windows-payload
+      WINDOWS_RELEASE_DIR: ${{ github.workspace }}/artifacts/windows-release
+      RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.bump.outputs.sha }}
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.404'
 
       - name: Install Rust
         run: |
@@ -281,22 +290,93 @@ jobs:
       - name: Build
         run: cargo build --release --locked
 
-      - name: Package
+      - name: Resolve version
+        id: meta
         run: |
           $Version = [regex]::Match((Get-Content Cargo.toml -Raw), '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
           if (-not $Version) { throw "version not found in Cargo.toml" }
-          $Zip = "${env:BIN}-${Version}-x86_64-windows.zip"
-          if (Test-Path $Zip) { Remove-Item $Zip }
-          Compress-Archive -Path "target/release/${env:BIN}.exe", "LICENSE", "README.md" -DestinationPath $Zip
-          $Hash = (Get-FileHash -Algorithm SHA256 -Path $Zip).Hash.ToLowerInvariant()
-          "$Hash  $Zip" | Out-File -FilePath SHA256SUMS.windows -Encoding ascii
+          "version=$Version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding ascii
+
+      - name: Publish WinUI frontend
+        run: |
+          if (Test-Path $env:WINUI_PUBLISH_DIR) { Remove-Item $env:WINUI_PUBLISH_DIR -Recurse -Force }
+          dotnet publish winui/GsrWinUI/GsrWinUI.csproj `
+            --configuration Release `
+            --runtime win-x64 `
+            --self-contained true `
+            --output "$env:WINUI_PUBLISH_DIR" `
+            -p:Platform=x64 `
+            -p:WindowsPackageType=None `
+            -p:WindowsAppSDKSelfContained=true `
+            -p:PublishTrimmed=false
+
+      - name: Stage installer payload
+        run: |
+          if (Test-Path $env:WINDOWS_PAYLOAD_DIR) { Remove-Item $env:WINDOWS_PAYLOAD_DIR -Recurse -Force }
+          if (Test-Path $env:WINDOWS_RELEASE_DIR) { Remove-Item $env:WINDOWS_RELEASE_DIR -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $env:WINDOWS_PAYLOAD_DIR, $env:WINDOWS_RELEASE_DIR | Out-Null
+          Copy-Item -Path "$env:WINUI_PUBLISH_DIR\*" -Destination $env:WINDOWS_PAYLOAD_DIR -Recurse -Force
+          Copy-Item -Path "target/release/gsr-recorder-host.exe" -Destination $env:WINDOWS_PAYLOAD_DIR
+          Copy-Item -Path "target/release/${env:BIN}.exe" -Destination $env:WINDOWS_PAYLOAD_DIR
+          Copy-Item -Path LICENSE, README.md -Destination $env:WINDOWS_PAYLOAD_DIR
+          foreach ($Required in 'GsrWinUI.exe', 'gsr-recorder-host.exe', "${env:BIN}.exe", 'LICENSE', 'README.md') {
+            if (-not (Test-Path (Join-Path $env:WINDOWS_PAYLOAD_DIR $Required))) {
+              throw "required installer payload file missing: $Required"
+            }
+          }
+
+      - name: Build MSI and setup bundle
+        run: |
+          $Version = '${{ steps.meta.outputs.version }}'
+          dotnet build packaging/windows/msi/GpuScreenRecorder.wixproj `
+            --configuration Release `
+            --nologo `
+            -t:Rebuild `
+            -p:ProductVersion=$Version `
+            -p:PayloadDir="$env:WINDOWS_PAYLOAD_DIR"
+
+          $MsiName = "${env:BIN}-${Version}-windows-x64.msi"
+          $BuiltMsi = Join-Path 'packaging/windows/msi/bin/Release' $MsiName
+          if (-not (Test-Path $BuiltMsi)) { throw "MSI not found at $BuiltMsi" }
+          Copy-Item -Path $BuiltMsi -Destination $env:WINDOWS_RELEASE_DIR
+
+          dotnet build packaging/windows/bundle/GpuScreenRecorderBundle.wixproj `
+            --configuration Release `
+            --nologo `
+            -t:Rebuild `
+            -p:ProductVersion=$Version `
+            -p:MsiDir="$env:WINDOWS_RELEASE_DIR"
+
+          $SetupName = "${env:BIN}-${Version}-windows-x64-setup.exe"
+          $BuiltSetup = Join-Path 'packaging/windows/bundle/bin/Release' $SetupName
+          if (-not (Test-Path $BuiltSetup)) { throw "setup bundle not found at $BuiltSetup" }
+          Copy-Item -Path $BuiltSetup -Destination $env:WINDOWS_RELEASE_DIR
+
+      - name: Create portable archive and checksums
+        run: |
+          $Version = '${{ steps.meta.outputs.version }}'
+          $ZipName = "${env:BIN}-${Version}-x86_64-windows.zip"
+          $ZipPath = Join-Path $env:WINDOWS_RELEASE_DIR $ZipName
+          Compress-Archive -Path "$env:WINDOWS_PAYLOAD_DIR\*" -DestinationPath $ZipPath -CompressionLevel Optimal
+
+          $ChecksumPath = Join-Path $env:WINDOWS_RELEASE_DIR 'SHA256SUMS.windows'
+          Get-ChildItem -Path $env:WINDOWS_RELEASE_DIR -File |
+            Where-Object { $_.Name -ne 'SHA256SUMS.windows' } |
+            Sort-Object Name |
+            ForEach-Object {
+              "$((Get-FileHash -Algorithm SHA256 -Path $_.FullName).Hash.ToLowerInvariant())  $($_.Name)"
+            } |
+            Out-File -FilePath $ChecksumPath -Encoding ascii
+          Get-Content $ChecksumPath
 
       - uses: actions/upload-artifact@v7
         with:
           name: windows-x86_64
           path: |
-            gpu-screen-recorder-gpui-*-x86_64-windows.zip
-            SHA256SUMS.windows
+            artifacts/windows-release/gpu-screen-recorder-gpui-*-windows-x64.msi
+            artifacts/windows-release/gpu-screen-recorder-gpui-*-windows-x64-setup.exe
+            artifacts/windows-release/gpu-screen-recorder-gpui-*-x86_64-windows.zip
+            artifacts/windows-release/SHA256SUMS.windows
           if-no-files-found: error
 
   publish-release:
@@ -355,9 +435,12 @@ jobs:
           - `*-x86_64-linux.tar.gz` — unpack and run `./install.sh`, or copy
             the binary and the `.desktop`/icon files into place by hand.
           - `*_amd64.deb` — `sudo apt install ./<file>.deb`.
-          - `*-x86_64-windows.zip` — unzip and run `gpu-screen-recorder-gpui.exe`.
+          - `*-windows-x64-setup.exe` — recommended Windows installer.
+          - `*-windows-x64.msi` — MSI installer for managed deployment.
+          - `*-x86_64-windows.zip` — portable archive; unzip and run
+            `gpu-screen-recorder-gpui.exe` or `GsrWinUI.exe`.
           - `SHA256SUMS` — checksums for the Linux archives.
-          - `SHA256SUMS.windows` — checksum for the Windows archive.
+          - `SHA256SUMS.windows` — checksums for the Windows artifacts.
           EOF
 
           assets=(dist/linux/* dist/windows/*)

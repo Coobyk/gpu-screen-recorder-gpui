@@ -1,7 +1,18 @@
 //! Shared types connecting the Windows capture, audio, encoder, muxer, replay,
 //! and RTMP streaming modules.
 
+use std::path::PathBuf;
+
 use crate::gsr::RunMode;
+
+/// Completion notification for an asynchronous replay save.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReplayEvent {
+    /// The replay file was fully muxed at this output path.
+    Completed { path: PathBuf },
+    /// The replay could not be saved. The error is diagnostic text only.
+    Failed { error: String },
+}
 
 /// Parsed recording/replay/streaming request (mirrors the CLI arguments built by
 /// `app.rs` for `gpu-screen-recorder`).

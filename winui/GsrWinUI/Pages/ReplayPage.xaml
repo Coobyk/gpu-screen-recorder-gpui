@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<Page
+    x:Class="GsrWinUI.Pages.ReplayPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    mc:Ignorable="d">
+    <ScrollViewer>
+        <StackPanel Margin="24" Spacing="16">
+            <TextBlock Style="{StaticResource TitleTextBlockStyle}" Text="Replay" />
+            <TextBlock Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap" Text="Keep a rolling replay buffer and save the recent gameplay/desktop segment when you press Save replay." />
+
+            <InfoBar IsClosable="False" IsOpen="{Binding HasBackendError}" Message="{Binding BackendError}" Severity="Error" />
+            <InfoBar IsClosable="False" IsOpen="{Binding HasValidationMessage}" Message="{Binding ValidationMessage}" Severity="Error" />
+            <InfoBar IsClosable="False" IsOpen="{Binding HasCaptureMessage}" Message="{Binding CaptureMessage}" Severity="{Binding CaptureMessageSeverity}" />
+
+            <Border Style="{StaticResource CardStyle}">
+                <StackPanel Spacing="14">
+                    <TextBlock Style="{StaticResource SectionTitleStyle}" Text="Replay output" />
+                    <Grid ColumnSpacing="12" RowSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="180" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <TextBlock VerticalAlignment="Center" Text="Save directory" />
+                        <TextBox Grid.Column="1" IsEnabled="{Binding IsCaptureActive, Converter={StaticResource InverseBoolean}}" Text="{Binding ReplayDirectory, Mode=TwoWay}" />
+                        <Button Grid.Column="2" Command="{Binding BrowseReplayDirectoryCommand}" Content="Browse…" />
+
+                        <TextBlock Grid.Row="1" VerticalAlignment="Center" Text="Container" />
+                        <ComboBox
+                            Grid.Row="1"
+                            Grid.Column="1"
+                            Grid.ColumnSpan="2"
+                            IsEnabled="{Binding IsCaptureActive, Converter={StaticResource InverseBoolean}}"
+                            SelectedValue="{Binding ReplayContainer, Mode=TwoWay}"
+                            SelectedValuePath="Tag">
+                            <ComboBoxItem Content="MP4 (.mp4)" Tag="mp4" />
+                            <ComboBoxItem Content="Matroska (.mkv)" Tag="matroska" />
+                            <ComboBoxItem Content="QuickTime/Movie (.mov)" Tag="mov" />
+                            <ComboBoxItem Content="FLV (.flv, H.264 and one audio track only)" Tag="flv" />
+                        </ComboBox>
+
+                        <TextBlock Grid.Row="2" VerticalAlignment="Center" Text="Replay length (seconds)" />
+                        <NumberBox
+                            Grid.Row="2"
+                            Grid.Column="1"
+                            Grid.ColumnSpan="2"
+                            IsEnabled="{Binding IsCaptureActive, Converter={StaticResource InverseBoolean}}"
+                            Maximum="1200"
+                            Minimum="5"
+                            SmallChange="5"
+                            SpinButtonPlacementMode="Compact"
+                            Value="{Binding ReplaySeconds, Mode=TwoWay}" />
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource CardStyle}">
+                <StackPanel Spacing="14">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource SectionTitleStyle}" Text="Replay control" />
+                            <TextBlock Style="{StaticResource MutedTextStyle}" Text="{Binding CurrentOutput}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <Border
+                            Grid.Column="1"
+                            Padding="12,6"
+                            VerticalAlignment="Center"
+                            Background="{ThemeResource AccentFillColorSecondaryBrush}"
+                            CornerRadius="14">
+                            <TextBlock Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}" Text="{Binding CaptureStatusText}" />
+                        </Border>
+                    </Grid>
+                    <TextBlock FontSize="32" FontWeight="SemiBold" Text="{Binding ElapsedTime}" Visibility="{Binding IsReplaying, Converter={StaticResource BoolToVisibility}}" />
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button Command="{Binding ToggleReplayCommand}" Content="{Binding ReplayButtonText}" Style="{StaticResource AccentButtonStyle}" />
+                        <Button Command="{Binding SaveReplayCommand}" Content="Save replay" Visibility="{Binding IsReplaying, Converter={StaticResource BoolToVisibility}}" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

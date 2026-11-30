@@ -1,0 +1,59 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="GPU Screen Recorder"
+    Manufacturer="Coobyk"
+    Version="$(ProductVersion)"
+    UpgradeCode="dbf5fbfb-fd17-4e12-91d2-31f6f57c93a2"
+    Scope="perMachine">
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of GPU Screen Recorder is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Feature Id="Main" Title="GPU Screen Recorder" Level="1">
+      <ComponentGroupRef Id="ProductComponents" />
+    </Feature>
+  </Package>
+
+  <Fragment>
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="!(bind.Property.ProductName)" />
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="!(bind.Property.ProductName)" />
+    </StandardDirectory>
+  </Fragment>
+
+  <Fragment>
+    <ComponentGroup Id="ProductComponents" Directory="INSTALLFOLDER">
+      <Files Include="!(bindpath.Payload)\**">
+        <Exclude Files="!(bindpath.Payload)\gpu-screen-recorder-gpui.exe" />
+        <Exclude Files="!(bindpath.Payload)\GsrWinUI.exe" />
+      </Files>
+
+      <Component Id="RuneFrontendEntryPoint">
+        <File Id="RuneFrontendExe" Source="!(bindpath.Payload)\gpu-screen-recorder-gpui.exe" KeyPath="yes">
+          <Shortcut
+            Id="RuneFrontendShortcut"
+            Directory="ApplicationProgramsFolder"
+            Name="GPU Screen Recorder"
+            Description="GPU Screen Recorder"
+            WorkingDirectory="INSTALLFOLDER"
+            Advertise="yes" />
+        </File>
+        <RemoveFolder Id="RemoveApplicationProgramsFolder" Directory="ApplicationProgramsFolder" On="uninstall" />
+      </Component>
+
+      <Component Id="WinUiFrontendEntryPoint">
+        <File Id="WinUiFrontendExe" Source="!(bindpath.Payload)\GsrWinUI.exe" KeyPath="yes">
+          <Shortcut
+            Id="WinUiFrontendShortcut"
+            Directory="ApplicationProgramsFolder"
+            Name="GPU Screen Recorder WinUI"
+            Description="GPU Screen Recorder WinUI"
+            WorkingDirectory="INSTALLFOLDER"
+            Advertise="yes" />
+        </File>
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+</Wix>

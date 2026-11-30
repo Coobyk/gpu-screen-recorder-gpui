@@ -13,6 +13,7 @@ pub enum DisplayServer {
     #[default]
     Unknown,
     X11,
+    #[cfg_attr(windows, allow(dead_code))]
     Wayland,
     Windows,
 }

@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<Page
+    x:Class="GsrWinUI.Pages.StreamPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:GsrWinUI.Controls"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    mc:Ignorable="d">
+    <ScrollViewer>
+        <StackPanel Margin="24" Spacing="16">
+            <TextBlock Style="{StaticResource TitleTextBlockStyle}" Text="Stream" />
+            <TextBlock Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap" Text="Stream the selected monitor over plain RTMP. The native Windows backend intentionally supports FLV/H.264 streaming only." />
+
+            <InfoBar IsClosable="False" IsOpen="{Binding HasBackendError}" Message="{Binding BackendError}" Severity="Error" />
+            <InfoBar IsClosable="False" IsOpen="{Binding HasValidationMessage}" Message="{Binding ValidationMessage}" Severity="Error" />
+            <InfoBar IsClosable="False" IsOpen="{Binding HasCaptureMessage}" Message="{Binding CaptureMessage}" Severity="{Binding CaptureMessageSeverity}" />
+
+            <Border Style="{StaticResource CardStyle}">
+                <StackPanel Spacing="14">
+                    <TextBlock Style="{StaticResource SectionTitleStyle}" Text="Destination" />
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="180" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock VerticalAlignment="Center" Text="Stream service" />
+                        <ComboBox
+                            Grid.Column="1"
+                            IsEnabled="{Binding IsCaptureActive, Converter={StaticResource InverseBoolean}}"
+                            SelectedValue="{Binding SelectedStreamService, Mode=TwoWay}"
+                            SelectedValuePath="Tag">
+                            <ComboBoxItem Content="Twitch" Tag="twitch" />
+                            <ComboBoxItem Content="YouTube" Tag="youtube" />
+                            <ComboBoxItem Content="Custom RTMP" Tag="custom" />
+                        </ComboBox>
+                    </Grid>
+
+                    <Grid ColumnSpacing="12" Visibility="{Binding SelectedStreamService, Converter={StaticResource StringEqualityVisibility}, ConverterParameter=twitch}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="180" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock VerticalAlignment="Center" Text="Twitch stream key" />
+                        <controls:SecretEditBox Grid.Column="1" IsEnabled="{Binding IsCaptureActive, Converter={StaticResource InverseBoolean}}" Value="{Binding TwitchKey, Mode=TwoWay}" />
+                    </Grid>
+
+                    <Grid ColumnSpacing="12" Visibility="{Binding SelectedStreamService, Converter={StaticResource StringEqualityVisibility}, ConverterParameter=youtube}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="180" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock VerticalAlignment="Center" Text="YouTube stream key" />
+                        <controls:SecretEditBox Grid.Column="1" IsEnabled="{Binding IsCaptureActive, Converter={StaticResource InverseBoolean}}" Value="{Binding YoutubeKey, Mode=TwoWay}" />
+                    </Grid>
+
+                    <Grid ColumnSpacing="12" Visibility="{Binding SelectedStreamService, Converter={StaticResource StringEqualityVisibility}, ConverterParameter=custom}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="180" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock VerticalAlignment="Center" Text="Custom RTMP URL" />
+                        <TextBox
+                            Grid.Column="1"
+                            IsEnabled="{Binding IsCaptureActive, Converter={StaticResource InverseBoolean}}"
+                            PlaceholderText="rtmp://host/application/stream-key"
+                            Text="{Binding CustomStreamUrl, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                    </Grid>
+
+                    <TextBlock Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap" Text="Custom destinations must be plain rtmp:// URLs with exactly an application path and stream key (for example, rtmp://host/app/key). RTMPS, RTSP, SRT, HTTP, TCP, and UDP are rejected because they are not implemented by the native Windows backend. Stream keys are masked by default and never hardcoded by the app." />
+                </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource CardStyle}">
+                <StackPanel Spacing="14">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource SectionTitleStyle}" Text="Streaming control" />
+                            <TextBlock Style="{StaticResource MutedTextStyle}" Text="Video is forced to H.264/Auto, FLV, AAC, and one output audio track." TextWrapping="Wrap" />
+                        </StackPanel>
+                        <Border
+                            Grid.Column="1"
+                            Padding="12,6"
+                            VerticalAlignment="Center"
+                            Background="{ThemeResource AccentFillColorSecondaryBrush}"
+                            CornerRadius="14">
+                            <TextBlock Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}" Text="{Binding CaptureStatusText}" />
+                        </Border>
+                    </Grid>
+                    <TextBlock FontSize="32" FontWeight="SemiBold" Text="{Binding ElapsedTime}" Visibility="{Binding IsStreaming, Converter={StaticResource BoolToVisibility}}" />
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button Command="{Binding ToggleStreamingCommand}" Content="{Binding StreamButtonText}" Style="{StaticResource AccentButtonStyle}" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

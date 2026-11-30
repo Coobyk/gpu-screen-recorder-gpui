@@ -16,8 +16,8 @@ use gpui::{
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::actions::{
-    Backspace, Copy, Cut, Delete, End, Home, Left, Paste, Right, SelectAll, SelectLeft, SelectRight,
-    ShowCharacterPalette,
+    Backspace, Copy, Cut, Delete, End, Home, Left, Paste, Right, SelectAll, SelectLeft,
+    SelectRight, ShowCharacterPalette,
 };
 use crate::theme;
 

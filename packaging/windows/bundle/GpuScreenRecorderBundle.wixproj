@@ -1,0 +1,15 @@
+<Project Sdk="WixToolset.Sdk/7.0.1">
+  <PropertyGroup>
+    <AcceptEula>wix7</AcceptEula>
+    <Configuration Condition="'$(Configuration)' == ''">Release</Configuration>
+    <InstallerPlatform>x64</InstallerPlatform>
+    <OutputType>Bundle</OutputType>
+    <ProductVersion Condition="'$(ProductVersion)' == ''">0.1.0</ProductVersion>
+    <OutputName>gpu-screen-recorder-gpui-$(ProductVersion)-windows-x64-setup</OutputName>
+    <DefineConstants>ProductVersion=$(ProductVersion)</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <BindPath Include="$(MsiDir)" BindName="Msi" />
+    <PackageReference Include="WixToolset.BootstrapperApplications.wixext" Version="7.0.1" />
+  </ItemGroup>
+</Project>
