@@ -52,6 +52,7 @@ public sealed partial class MainPage : Page
             _ => typeof(CaptureSettingsPage),
         };
 
+        _viewModel.SelectedPage = tag;
         if (ContentFrame.CurrentSourcePageType != pageType)
         {
             ContentFrame.Navigate(pageType, _viewModel);

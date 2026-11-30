@@ -247,9 +247,9 @@
                     <TextBlock Style="{StaticResource SectionTitleStyle}" Text="Behavior" />
                     <ToggleSwitch Header="Record cursor" IsEnabled="{Binding IsCaptureActive, Converter={StaticResource InverseBoolean}}" IsOn="{Binding RecordCursor, Mode=TwoWay}" />
                     <ToggleSwitch Header="Hide window while capturing" IsEnabled="{Binding IsCaptureActive, Converter={StaticResource InverseBoolean}}" IsOn="{Binding HideWindowWhenRecording, Mode=TwoWay}" />
-                    <ToggleSwitch Header="Show in-app message when capture starts" IsEnabled="{Binding IsCaptureActive, Converter={StaticResource InverseBoolean}}" IsOn="{Binding ShowStartedNotifications, Mode=TwoWay}" />
-                    <ToggleSwitch Header="Show in-app message when capture stops" IsEnabled="{Binding IsCaptureActive, Converter={StaticResource InverseBoolean}}" IsOn="{Binding ShowStoppedNotifications, Mode=TwoWay}" />
-                    <ToggleSwitch Header="Show in-app message when a recording is saved" IsEnabled="{Binding IsCaptureActive, Converter={StaticResource InverseBoolean}}" IsOn="{Binding ShowSavedNotifications, Mode=TwoWay}" />
+                    <ToggleSwitch Header="Show native notification when capture starts" IsEnabled="{Binding IsCaptureActive, Converter={StaticResource InverseBoolean}}" IsOn="{Binding ShowStartedNotifications, Mode=TwoWay}" />
+                    <ToggleSwitch Header="Show native notification when capture stops" IsEnabled="{Binding IsCaptureActive, Converter={StaticResource InverseBoolean}}" IsOn="{Binding ShowStoppedNotifications, Mode=TwoWay}" />
+                    <ToggleSwitch Header="Show native notification when a recording or replay is saved" IsEnabled="{Binding IsCaptureActive, Converter={StaticResource InverseBoolean}}" IsOn="{Binding ShowSavedNotifications, Mode=TwoWay}" />
                 </StackPanel>
             </Border>
         </StackPanel>

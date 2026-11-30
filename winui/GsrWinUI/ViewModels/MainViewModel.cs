@@ -58,6 +58,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private string _youtubeKey = string.Empty;
     private string _customStreamUrl = string.Empty;
     private CaptureRunMode? _activeMode;
+    private string _selectedPage = "capture";
     private bool _isPaused;
     private string _captureStatusText = "Ready";
     private string _elapsedTime = "00:00:00";
@@ -128,6 +129,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     public event EventHandler? HideMainWindowRequested;
     public event EventHandler? RestoreMainWindowRequested;
+    public event EventHandler<ToastNotificationRequestedEventArgs>? ToastNotificationRequested;
 
     public ObservableCollection<MonitorInfo> Monitors { get; }
     public ObservableCollection<AudioDeviceInfo> AudioDevices { get; }
@@ -149,6 +151,20 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public RelayCommand RemoveAudioRowCommand { get; }
 
     public bool ConfigIsFresh { get; }
+
+    public string SelectedPage
+    {
+        get => _selectedPage;
+        set
+        {
+            var normalized = value switch
+            {
+                "record" or "replay" or "stream" => value,
+                _ => "capture",
+            };
+            SetProperty(ref _selectedPage, normalized);
+        }
+    }
 
     public bool IsBackendLoading
     {
@@ -509,6 +525,54 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         await RefreshBackendAsync();
     }
 
+    public void TriggerStartStopHotkey()
+    {
+        switch (SelectedPage)
+        {
+            case "record":
+                ExecuteIfAllowed(ToggleRecordingCommand);
+                break;
+            case "replay":
+                ExecuteIfAllowed(ToggleReplayCommand);
+                break;
+            case "stream":
+                ExecuteIfAllowed(ToggleStreamingCommand);
+                break;
+        }
+    }
+
+    public void TriggerPauseResumeHotkey()
+    {
+        if (SelectedPage == "record")
+        {
+            ExecuteIfAllowed(PauseResumeCommand);
+        }
+    }
+
+    public void TriggerSaveReplayHotkey()
+    {
+        if (SelectedPage == "replay")
+        {
+            ExecuteIfAllowed(SaveReplayCommand);
+        }
+    }
+
+    public void ReportShellIntegrationWarning(string message)
+    {
+        if (!string.IsNullOrWhiteSpace(message))
+        {
+            SetCaptureMessage(message, InfoBarSeverity.Warning);
+        }
+    }
+
+    private static void ExecuteIfAllowed(AsyncRelayCommand command)
+    {
+        if (command.CanExecute(null))
+        {
+            command.Execute(null);
+        }
+    }
+
     public async Task RefreshBackendAsync()
     {
         if (IsBackendLoading)
@@ -793,6 +857,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         catch (Exception exception) when (exception is IOException or InvalidOperationException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
         {
             ValidationMessage = $"Failed to start the recorder host: {exception.Message}";
+            RequestToast("GPU Screen Recorder", $"Failed to start {ModeName(mode).ToLowerInvariant()}: {exception.Message}");
             return;
         }
 
@@ -925,7 +990,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                         : $"{ModeName(ActiveMode!.Value)} active";
                     if (ShowStartedNotifications)
                     {
-                        SetCaptureMessage($"Started {ModeName(ActiveMode!.Value).ToLowerInvariant()}.", InfoBarSeverity.Success);
+                        var message = $"Started {ModeName(ActiveMode!.Value).ToLowerInvariant()}.";
+                        SetCaptureMessage(message, InfoBarSeverity.Success);
+                        RequestToast("GPU Screen Recorder", message);
                     }
                 }
                 break;
@@ -948,12 +1015,19 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 break;
             case RecorderHostEventKind.ReplaySaveCompleted:
                 SetCaptureMessage($"Replay saved to {recorderEvent.OutputPath}.", InfoBarSeverity.Success);
+                if (ShowSavedNotifications)
+                {
+                    RequestToast("GPU Screen Recorder", $"Replay saved to {recorderEvent.OutputPath}.");
+                }
                 break;
             case RecorderHostEventKind.ReplaySaveFailed:
                 SetCaptureMessage($"Failed to save replay: {recorderEvent.ErrorMessage}", InfoBarSeverity.Error);
+                RequestToast("GPU Screen Recorder", $"Failed to save replay: {recorderEvent.ErrorMessage}");
                 break;
             case RecorderHostEventKind.CommandError:
-                SetCaptureMessage($"Recorder command '{recorderEvent.Command}' failed: {recorderEvent.ErrorMessage}", InfoBarSeverity.Error);
+                var commandError = $"Recorder command '{recorderEvent.Command}' failed: {recorderEvent.ErrorMessage}";
+                SetCaptureMessage(commandError, InfoBarSeverity.Error);
+                RequestToast("GPU Screen Recorder", commandError);
                 break;
             case RecorderHostEventKind.Exit:
                 HandleRecorderExit(recorderEvent);
@@ -979,17 +1053,26 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             var detail = string.IsNullOrWhiteSpace(recorderEvent.ErrorMessage)
                 ? $"The recorder exited with code {recorderEvent.ExitCode}."
                 : recorderEvent.ErrorMessage!;
-            SetCaptureMessage($"Failed to {action}: {detail}", InfoBarSeverity.Error);
+            var failureMessage = $"Failed to {action}: {detail}";
+            SetCaptureMessage(failureMessage, InfoBarSeverity.Error);
+            RequestToast("GPU Screen Recorder", failureMessage);
             return;
         }
 
         if (mode == CaptureRunMode.Recording && ShowSavedNotifications)
         {
-            SetCaptureMessage($"The recording was saved to {output}.", InfoBarSeverity.Success);
+            var message = $"The recording was saved to {output}.";
+            SetCaptureMessage(message, InfoBarSeverity.Success);
+            RequestToast("GPU Screen Recorder", message);
         }
         else if (mode != null && ShowStoppedNotifications)
         {
             SetCaptureMessage($"Stopped {ModeName(mode.Value).ToLowerInvariant()}.", InfoBarSeverity.Success);
+        }
+
+        if (mode != null && ShowStoppedNotifications)
+        {
+            RequestToast("GPU Screen Recorder", $"Stopped {ModeName(mode.Value).ToLowerInvariant()}.");
         }
     }
 
@@ -1110,6 +1193,15 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             error = exception.Message;
             return false;
         }
+    }
+
+    private void RequestToast(string title, string body)
+    {
+        ToastNotificationRequested?.Invoke(this, new ToastNotificationRequestedEventArgs
+        {
+            Title = title,
+            Body = body,
+        });
     }
 
     private void SetCaptureMessage(string message, InfoBarSeverity severity = InfoBarSeverity.Informational)
