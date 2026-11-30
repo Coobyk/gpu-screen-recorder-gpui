@@ -9,8 +9,6 @@
     <ScrollViewer>
         <StackPanel Margin="24" Spacing="16">
             <TextBlock Style="{StaticResource TitleTextBlockStyle}" Text="Record" />
-            <TextBlock Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap" Text="Record the selected monitor to a local file using the shared capture, audio, and video settings." />
-
             <InfoBar IsClosable="False" IsOpen="{Binding HasBackendError}" Message="{Binding BackendError}" Severity="Error" />
             <InfoBar IsClosable="False" IsOpen="{Binding HasValidationMessage}" Message="{Binding ValidationMessage}" Severity="Error" />
             <InfoBar IsClosable="False" IsOpen="{Binding HasCaptureMessage}" Message="{Binding CaptureMessage}" Severity="{Binding CaptureMessageSeverity}" />
@@ -40,12 +38,12 @@
                             SelectedValue="{Binding RecordContainer, Mode=TwoWay}"
                             SelectedValuePath="Tag">
                             <ComboBoxItem Content="MP4 (.mp4)" Tag="mp4" />
-                            <ComboBoxItem Content="Matroska (.mkv)" Tag="matroska" />
-                            <ComboBoxItem Content="QuickTime/Movie (.mov)" Tag="mov" />
-                            <ComboBoxItem Content="FLV (.flv, H.264 and one audio track only)" Tag="flv" />
+                            <ComboBoxItem Content="MKV (.mkv)" Tag="matroska" />
+                            <ComboBoxItem Content="MOV (.mov)" Tag="mov" />
+                            <ComboBoxItem Content="FLV (.flv)" Tag="flv" />
                         </ComboBox>
                     </Grid>
-                    <TextBlock Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap" Text="Windows native recording supports MP4, Matroska (MKV), MOV, and FLV. MPEG-TS and HLS reported by the shared backend interface are not implemented by the native Windows recorder. MP4/MOV support one output audio track; Matroska supports split tracks." />
+                    <TextBlock Style="{StaticResource MutedTextStyle}" Text="MKV needed for multiple tracks" Visibility="{Binding SplitAudioTracks, Converter={StaticResource BoolToVisibility}}" />
                 </StackPanel>
             </Border>
 
@@ -57,7 +55,7 @@
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <StackPanel>
-                            <TextBlock Style="{StaticResource SectionTitleStyle}" Text="Recording control" />
+                            <TextBlock Style="{StaticResource SectionTitleStyle}" Text="Control" />
                             <TextBlock Style="{StaticResource MutedTextStyle}" Text="{Binding CurrentOutput}" TextWrapping="Wrap" />
                         </StackPanel>
                         <Border

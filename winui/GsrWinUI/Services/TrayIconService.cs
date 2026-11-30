@@ -34,6 +34,10 @@ internal sealed class TrayIconService : IDisposable
     private const uint TpmBottomAlign = 0x0020;
     private const uint TpmNonNotify = 0x0080;
     private const uint TpmReturnCommand = 0x0100;
+    private const uint ImageIcon = 1;
+    private const uint LrLoadFromFile = 0x00000010;
+    private const int SmCxSmIcon = 49;
+    private const int SmCySmIcon = 50;
 
     private const int CommandToggleWindow = 100;
     private const int CommandHideWhenRecording = 101;
@@ -81,7 +85,7 @@ internal sealed class TrayIconService : IDisposable
                 throw new Win32Exception(Marshal.GetLastWin32Error(), "Failed to create the tray context menu.");
             }
 
-            _icon = LoadApplicationIcon(out _ownsIcon);
+            _icon = LoadApplicationIcon(_window.Handle, out _ownsIcon);
             var data = CreateNotifyIconData(NifMessage | NifIcon | NifTip | NifShowTip);
             if (!Shell_NotifyIconW(NimAdd, ref data))
             {
@@ -312,9 +316,29 @@ internal sealed class TrayIconService : IDisposable
         return tooltip.Length > 127 ? tooltip[..127] : tooltip;
     }
 
-    private static IntPtr LoadApplicationIcon(out bool ownsIcon)
+    private static IntPtr LoadApplicationIcon(IntPtr windowHandle, out bool ownsIcon)
     {
         ownsIcon = false;
+        var iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico");
+        if (File.Exists(iconPath))
+        {
+            var dpi = windowHandle != IntPtr.Zero ? GetDpiForWindow(windowHandle) : 96u;
+            var width = GetSystemMetricsForDpi(SmCxSmIcon, dpi);
+            var height = GetSystemMetricsForDpi(SmCySmIcon, dpi);
+            var loaded = LoadImageW(
+                IntPtr.Zero,
+                iconPath,
+                ImageIcon,
+                width > 0 ? width : 16,
+                height > 0 ? height : 16,
+                LrLoadFromFile);
+            if (loaded != IntPtr.Zero)
+            {
+                ownsIcon = true;
+                return loaded;
+            }
+        }
+
         var processPath = Environment.ProcessPath;
         if (!string.IsNullOrWhiteSpace(processPath))
         {
@@ -415,6 +439,15 @@ internal sealed class TrayIconService : IDisposable
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr LoadIconW(IntPtr instance, IntPtr iconName);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr LoadImageW(IntPtr instance, string name, uint type, int width, int height, uint load);
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetricsForDpi(int index, uint dpi);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr windowHandle);
 
     [DllImport("user32.dll")]
     private static extern bool DestroyIcon(IntPtr icon);

@@ -221,9 +221,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     }
 
     public string CodecAvailabilityText =>
-        $"H.264 hardware: {(H264Available ? "available" : "not available")} • " +
-        $"HEVC hardware: {(HevcAvailable ? "available" : "not available")} • " +
-        $"H.264 software fallback: {(H264SoftwareAvailable ? "available" : "not available")}";
+        $"H.264 GPU: {(H264Available ? "yes" : "no")} • " +
+        $"HEVC GPU: {(HevcAvailable ? "yes" : "no")} • " +
+        $"H.264 CPU: {(H264SoftwareAvailable ? "yes" : "no")}";
 
     public string BackendError
     {
@@ -694,11 +694,12 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             SelectedCodec = "h264_software";
         }
 
-        BackendSummary = $"{info.GpuVendor} GPU • {Monitors.Count} monitor(s) • {AudioDevices.Count} audio device(s) • " +
-                         $"{ApplicationAudio.Count} application audio source(s) • probe {info.ProbeStatus}";
+        var monitorText = Monitors.Count == 1 ? "1 monitor" : $"{Monitors.Count} monitors";
+        var audioText = AudioDevices.Count == 1 ? "1 audio device" : $"{AudioDevices.Count} audio devices";
+        BackendSummary = $"{info.GpuVendor} GPU • {monitorText} • {audioText}";
         BackendError = info.Supported
             ? string.Empty
-            : "The recorder backend reported that Windows capture is unsupported on this system.";
+            : "Windows capture is unsupported on this system.";
     }
 
     private void ReconstructAudioRows()
@@ -830,7 +831,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
         if (_hostInfo is null || string.IsNullOrWhiteSpace(HostPath))
         {
-            ValidationMessage = "The recorder backend has not been queried successfully yet. Refresh the backend first.";
+            ValidationMessage = "Backend not ready. Refresh it first.";
             return;
         }
 
@@ -1011,7 +1012,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 CaptureStatusText = IsCaptureActive ? $"{ModeName(ActiveMode!.Value)} active" : "Ready";
                 break;
             case RecorderHostEventKind.ReplaySaveRequested:
-                SetCaptureMessage("Replay save requested. The backend is writing the replay file.", InfoBarSeverity.Informational);
+                SetCaptureMessage("Saving replay…", InfoBarSeverity.Informational);
                 break;
             case RecorderHostEventKind.ReplaySaveCompleted:
                 SetCaptureMessage($"Replay saved to {recorderEvent.OutputPath}.", InfoBarSeverity.Success);

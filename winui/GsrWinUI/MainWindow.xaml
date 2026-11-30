@@ -19,7 +19,7 @@
 
         <TitleBar x:Name="AppTitleBar" Title="GPU Screen Recorder">
             <TitleBar.IconSource>
-                <ImageIconSource ImageSource="Assets/AppIcon.ico" />
+                <ImageIconSource ImageSource="Assets/AppIcon.png" />
             </TitleBar.IconSource>
         </TitleBar>
 

@@ -10,7 +10,6 @@
     <ScrollViewer>
         <StackPanel Margin="24" Spacing="16">
             <TextBlock Style="{StaticResource TitleTextBlockStyle}" Text="Stream" />
-            <TextBlock Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap" Text="Stream the selected monitor over plain RTMP. The native Windows backend intentionally supports FLV/H.264 streaming only." />
 
             <InfoBar IsClosable="False" IsOpen="{Binding HasBackendError}" Message="{Binding BackendError}" Severity="Error" />
             <InfoBar IsClosable="False" IsOpen="{Binding HasValidationMessage}" Message="{Binding ValidationMessage}" Severity="Error" />
@@ -24,7 +23,7 @@
                             <ColumnDefinition Width="180" />
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock VerticalAlignment="Center" Text="Stream service" />
+                        <TextBlock VerticalAlignment="Center" Text="Service" />
                         <ComboBox
                             Grid.Column="1"
                             IsEnabled="{Binding IsCaptureActive, Converter={StaticResource InverseBoolean}}"
@@ -41,7 +40,7 @@
                             <ColumnDefinition Width="180" />
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock VerticalAlignment="Center" Text="Twitch stream key" />
+                        <TextBlock VerticalAlignment="Center" Text="Stream key" />
                         <controls:SecretEditBox Grid.Column="1" IsEnabled="{Binding IsCaptureActive, Converter={StaticResource InverseBoolean}}" Value="{Binding TwitchKey, Mode=TwoWay}" />
                     </Grid>
 
@@ -50,7 +49,7 @@
                             <ColumnDefinition Width="180" />
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock VerticalAlignment="Center" Text="YouTube stream key" />
+                        <TextBlock VerticalAlignment="Center" Text="Stream key" />
                         <controls:SecretEditBox Grid.Column="1" IsEnabled="{Binding IsCaptureActive, Converter={StaticResource InverseBoolean}}" Value="{Binding YoutubeKey, Mode=TwoWay}" />
                     </Grid>
 
@@ -59,15 +58,13 @@
                             <ColumnDefinition Width="180" />
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock VerticalAlignment="Center" Text="Custom RTMP URL" />
+                        <TextBlock VerticalAlignment="Center" Text="RTMP URL" />
                         <TextBox
                             Grid.Column="1"
                             IsEnabled="{Binding IsCaptureActive, Converter={StaticResource InverseBoolean}}"
-                            PlaceholderText="rtmp://host/application/stream-key"
+                            PlaceholderText="rtmp://host/app/key"
                             Text="{Binding CustomStreamUrl, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
                     </Grid>
-
-                    <TextBlock Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap" Text="Custom destinations must be plain rtmp:// URLs with exactly an application path and stream key (for example, rtmp://host/app/key). RTMPS, RTSP, SRT, HTTP, TCP, and UDP are rejected because they are not implemented by the native Windows backend. Stream keys are masked by default and never hardcoded by the app." />
                 </StackPanel>
             </Border>
 
@@ -79,8 +76,7 @@
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <StackPanel>
-                            <TextBlock Style="{StaticResource SectionTitleStyle}" Text="Streaming control" />
-                            <TextBlock Style="{StaticResource MutedTextStyle}" Text="Video is forced to H.264/Auto, FLV, AAC, and one output audio track." TextWrapping="Wrap" />
+                            <TextBlock Style="{StaticResource SectionTitleStyle}" Text="Control" />
                         </StackPanel>
                         <Border
                             Grid.Column="1"

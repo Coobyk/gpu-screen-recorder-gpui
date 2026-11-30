@@ -9,15 +9,13 @@
     <ScrollViewer>
         <StackPanel Margin="24" Spacing="16">
             <TextBlock Style="{StaticResource TitleTextBlockStyle}" Text="Replay" />
-            <TextBlock Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap" Text="Keep a rolling replay buffer and save the recent gameplay/desktop segment when you press Save replay." />
-
             <InfoBar IsClosable="False" IsOpen="{Binding HasBackendError}" Message="{Binding BackendError}" Severity="Error" />
             <InfoBar IsClosable="False" IsOpen="{Binding HasValidationMessage}" Message="{Binding ValidationMessage}" Severity="Error" />
             <InfoBar IsClosable="False" IsOpen="{Binding HasCaptureMessage}" Message="{Binding CaptureMessage}" Severity="{Binding CaptureMessageSeverity}" />
 
             <Border Style="{StaticResource CardStyle}">
                 <StackPanel Spacing="14">
-                    <TextBlock Style="{StaticResource SectionTitleStyle}" Text="Replay output" />
+                    <TextBlock Style="{StaticResource SectionTitleStyle}" Text="Output" />
                     <Grid ColumnSpacing="12" RowSpacing="12">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="180" />
@@ -42,12 +40,12 @@
                             SelectedValue="{Binding ReplayContainer, Mode=TwoWay}"
                             SelectedValuePath="Tag">
                             <ComboBoxItem Content="MP4 (.mp4)" Tag="mp4" />
-                            <ComboBoxItem Content="Matroska (.mkv)" Tag="matroska" />
-                            <ComboBoxItem Content="QuickTime/Movie (.mov)" Tag="mov" />
-                            <ComboBoxItem Content="FLV (.flv, H.264 and one audio track only)" Tag="flv" />
+                            <ComboBoxItem Content="MKV (.mkv)" Tag="matroska" />
+                            <ComboBoxItem Content="MOV (.mov)" Tag="mov" />
+                            <ComboBoxItem Content="FLV (.flv)" Tag="flv" />
                         </ComboBox>
 
-                        <TextBlock Grid.Row="2" VerticalAlignment="Center" Text="Replay length (seconds)" />
+                        <TextBlock Grid.Row="2" VerticalAlignment="Center" Text="Length (seconds)" />
                         <NumberBox
                             Grid.Row="2"
                             Grid.Column="1"
@@ -59,6 +57,7 @@
                             SpinButtonPlacementMode="Compact"
                             Value="{Binding ReplaySeconds, Mode=TwoWay}" />
                     </Grid>
+                    <TextBlock Style="{StaticResource MutedTextStyle}" Text="MKV needed for multiple tracks" Visibility="{Binding SplitAudioTracks, Converter={StaticResource BoolToVisibility}}" />
                 </StackPanel>
             </Border>
 
@@ -70,7 +69,7 @@
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <StackPanel>
-                            <TextBlock Style="{StaticResource SectionTitleStyle}" Text="Replay control" />
+                            <TextBlock Style="{StaticResource SectionTitleStyle}" Text="Control" />
                             <TextBlock Style="{StaticResource MutedTextStyle}" Text="{Binding CurrentOutput}" TextWrapping="Wrap" />
                         </StackPanel>
                         <Border

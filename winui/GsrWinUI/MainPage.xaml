@@ -15,7 +15,7 @@
         PaneDisplayMode="Left"
         SelectionChanged="RootNavigationView_SelectionChanged">
         <NavigationView.MenuItems>
-            <NavigationViewItem Content="Capture settings" Tag="capture">
+            <NavigationViewItem Content="Capture" Tag="capture">
                 <NavigationViewItem.Icon>
                     <SymbolIcon Symbol="Setting" />
                 </NavigationViewItem.Icon>

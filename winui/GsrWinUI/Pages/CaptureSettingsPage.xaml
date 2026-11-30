@@ -13,7 +13,7 @@
             <InfoBar
                 IsClosable="False"
                 IsOpen="{Binding IsBackendLoading}"
-                Message="Querying gsr-recorder-host for monitors, audio devices, codecs, and backend capabilities…"
+                Message="Querying devices and capabilities…"
                 Severity="Informational" />
             <InfoBar
                 IsClosable="False"
@@ -30,14 +30,6 @@
                 <StackPanel Spacing="12">
                     <TextBlock Style="{StaticResource SectionTitleStyle}" Text="Backend" />
                     <TextBlock Style="{StaticResource MutedTextStyle}" Text="{Binding BackendSummary}" TextWrapping="Wrap" />
-                    <TextBlock Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap">
-                        <Run Text="Host: " />
-                        <Run Text="{Binding HostPath}" />
-                    </TextBlock>
-                    <TextBlock Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap">
-                        <Run Text="Config: " />
-                        <Run Text="{Binding ConfigPath}" />
-                    </TextBlock>
                     <StackPanel Orientation="Horizontal" Spacing="8">
                         <Button Command="{Binding RefreshBackendCommand}" Content="Refresh backend" />
                         <Button Command="{Binding SaveSettingsCommand}" Content="Save settings" />
@@ -62,7 +54,7 @@
                             ItemsSource="{Binding Monitors}"
                             SelectedItem="{Binding SelectedMonitor, Mode=TwoWay}" />
                     </Grid>
-                    <TextBlock Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap" Text="The native Windows backend captures a monitor. Window, focused-window, and desktop-portal capture are not exposed because the backend reports them as unsupported on Windows." />
+                    <TextBlock Style="{StaticResource MutedTextStyle}" Text="Monitor capture only" />
                 </StackPanel>
             </Border>
 
@@ -96,7 +88,7 @@
                                         Visibility="{Binding Kind, Converter={StaticResource StringEqualityVisibility}, ConverterParameter=Application}" />
                                     <TextBox
                                         Grid.Column="1"
-                                        PlaceholderText="Application executable or process name"
+                                        PlaceholderText="Process or executable name"
                                         Text="{Binding CustomApplication, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                         Visibility="{Binding Kind, Converter={StaticResource StringEqualityVisibility}, ConverterParameter=CustomApplication}" />
                                     <Button
@@ -113,15 +105,15 @@
                         <Button Command="{Binding AddCustomAudioApplicationCommand}" Content="Add custom app" />
                     </StackPanel>
                     <ToggleSwitch
-                        Header="Split each device/application into separate output audio tracks"
+                        Header="Split audio tracks"
                         IsEnabled="{Binding IsCaptureActive, Converter={StaticResource InverseBoolean}}"
                         IsOn="{Binding SplitAudioTracks, Mode=TwoWay}" />
                     <ToggleSwitch
-                        Header="Record all applications except the selected application sources"
+                        Header="Capture all except selected apps"
                         IsEnabled="{Binding IsCaptureActive, Converter={StaticResource InverseBoolean}}"
                         IsOn="{Binding InvertApplicationAudio, Mode=TwoWay}"
                         Visibility="{Binding SupportsAppAudio, Converter={StaticResource BoolToVisibility}}" />
-                    <TextBlock Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap" Text="AAC is the only audio codec implemented by the native Windows backend. MP4/MOV and FLV accept one output audio track; use merged audio or Matroska for multiple tracks. Inverse application capture cannot be mixed with output devices in the same merged track." />
+                    <TextBlock Style="{StaticResource MutedTextStyle}" Text="MKV needed for multiple tracks" Visibility="{Binding SplitAudioTracks, Converter={StaticResource BoolToVisibility}}" />
                 </StackPanel>
             </Border>
 
@@ -148,10 +140,10 @@
                             IsEnabled="{Binding IsCaptureActive, Converter={StaticResource InverseBoolean}}"
                             SelectedValue="{Binding SelectedQuality, Mode=TwoWay}"
                             SelectedValuePath="Tag">
-                            <ComboBoxItem Content="Constant bitrate (recommended for live streaming and replay)" Tag="custom" />
+                            <ComboBoxItem Content="Constant bitrate" Tag="custom" />
                             <ComboBoxItem Content="Medium" Tag="medium" />
                             <ComboBoxItem Content="High" Tag="high" />
-                            <ComboBoxItem Content="Very high (recommended for recording)" Tag="very_high" />
+                            <ComboBoxItem Content="Very high" Tag="very_high" />
                             <ComboBoxItem Content="Ultra" Tag="ultra" />
                         </ComboBox>
 
@@ -174,10 +166,10 @@
                             IsEnabled="{Binding IsCaptureActive, Converter={StaticResource InverseBoolean}}"
                             SelectedValue="{Binding SelectedCodec, Mode=TwoWay}"
                             SelectedValuePath="Tag">
-                            <ComboBoxItem Content="Auto (recommended)" Tag="auto" />
-                            <ComboBoxItem Content="H.264 hardware (best software compatibility)" IsEnabled="{Binding H264Available}" Tag="h264" />
+                            <ComboBoxItem Content="Auto" Tag="auto" />
+                            <ComboBoxItem Content="H.264 hardware" IsEnabled="{Binding H264Available}" Tag="h264" />
                             <ComboBoxItem Content="HEVC hardware" IsEnabled="{Binding HevcAvailable}" Tag="hevc" />
-                            <ComboBoxItem Content="H.264 software (CPU fallback, slower)" IsEnabled="{Binding H264SoftwareAvailable}" Tag="h264_software" />
+                            <ComboBoxItem Content="H.264 software" IsEnabled="{Binding H264SoftwareAvailable}" Tag="h264_software" />
                         </ComboBox>
 
                         <TextBlock Grid.Row="3" VerticalAlignment="Center" Text="Color range" />
@@ -209,16 +201,15 @@
                             IsEnabled="{Binding IsCaptureActive, Converter={StaticResource InverseBoolean}}"
                             SelectedValue="{Binding SelectedFramerateMode, Mode=TwoWay}"
                             SelectedValuePath="Tag">
-                            <ComboBoxItem Content="Auto (recommended)" Tag="auto" />
+                            <ComboBoxItem Content="Auto" Tag="auto" />
                             <ComboBoxItem Content="Constant (CFR)" Tag="cfr" />
-                            <ComboBoxItem Content="Variable (not supported on Windows)" IsEnabled="False" Tag="vfr" />
+                            <ComboBoxItem Content="Variable" IsEnabled="False" Tag="vfr" />
                         </ComboBox>
                     </Grid>
                     <TextBlock Style="{StaticResource MutedTextStyle}" Text="{Binding CodecAvailabilityText}" TextWrapping="Wrap" />
-                    <TextBlock Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap" Text="AV1, VP8, VP9, and Opus are not available because the Windows recorder backend implements H.264/HEVC video and AAC audio only." />
 
                     <ToggleSwitch
-                        Header="Scale output video resolution"
+                        Header="Scale output resolution"
                         IsEnabled="{Binding IsCaptureActive, Converter={StaticResource InverseBoolean}}"
                         IsOn="{Binding ChangeVideoResolution, Mode=TwoWay}" />
                     <StackPanel Orientation="Horizontal" Spacing="8" Visibility="{Binding ChangeVideoResolution, Converter={StaticResource BoolToVisibility}}">
@@ -247,9 +238,9 @@
                     <TextBlock Style="{StaticResource SectionTitleStyle}" Text="Behavior" />
                     <ToggleSwitch Header="Record cursor" IsEnabled="{Binding IsCaptureActive, Converter={StaticResource InverseBoolean}}" IsOn="{Binding RecordCursor, Mode=TwoWay}" />
                     <ToggleSwitch Header="Hide window while capturing" IsEnabled="{Binding IsCaptureActive, Converter={StaticResource InverseBoolean}}" IsOn="{Binding HideWindowWhenRecording, Mode=TwoWay}" />
-                    <ToggleSwitch Header="Show native notification when capture starts" IsEnabled="{Binding IsCaptureActive, Converter={StaticResource InverseBoolean}}" IsOn="{Binding ShowStartedNotifications, Mode=TwoWay}" />
-                    <ToggleSwitch Header="Show native notification when capture stops" IsEnabled="{Binding IsCaptureActive, Converter={StaticResource InverseBoolean}}" IsOn="{Binding ShowStoppedNotifications, Mode=TwoWay}" />
-                    <ToggleSwitch Header="Show native notification when a recording or replay is saved" IsEnabled="{Binding IsCaptureActive, Converter={StaticResource InverseBoolean}}" IsOn="{Binding ShowSavedNotifications, Mode=TwoWay}" />
+                    <ToggleSwitch Header="Notify when capture starts" IsEnabled="{Binding IsCaptureActive, Converter={StaticResource InverseBoolean}}" IsOn="{Binding ShowStartedNotifications, Mode=TwoWay}" />
+                    <ToggleSwitch Header="Notify when capture stops" IsEnabled="{Binding IsCaptureActive, Converter={StaticResource InverseBoolean}}" IsOn="{Binding ShowStoppedNotifications, Mode=TwoWay}" />
+                    <ToggleSwitch Header="Notify when files are saved" IsEnabled="{Binding IsCaptureActive, Converter={StaticResource InverseBoolean}}" IsOn="{Binding ShowSavedNotifications, Mode=TwoWay}" />
                 </StackPanel>
             </Border>
         </StackPanel>

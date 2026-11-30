@@ -3,6 +3,8 @@ using System.Runtime.InteropServices;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media.Imaging;
 using GsrWinUI.Services;
 using GsrWinUI.ViewModels;
 
@@ -34,7 +36,21 @@ public sealed partial class MainWindow : Window
 
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
-        AppWindow.SetIcon("Assets/AppIcon.ico");
+
+        var appIconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico");
+        if (File.Exists(appIconPath))
+        {
+            AppWindow.SetIcon(appIconPath);
+        }
+
+        var titleIconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.png");
+        if (File.Exists(titleIconPath))
+        {
+            AppTitleBar.IconSource = new ImageIconSource
+            {
+                ImageSource = new BitmapImage(new Uri(titleIconPath)),
+            };
+        }
 
         var hostService = new RecorderHostService();
         _viewModel = new MainViewModel(
