@@ -1,13 +1,17 @@
-//! Desktop notifications over `org.freedesktop.Notifications`.
+//! Desktop notifications over `org.freedesktop.Notifications` on Unix and the
+//! Win32 tray icon on Windows.
 //!
 //! The Qt frontend showed these through `QSystemTrayIcon::showMessage`, which the
 //! Linux platform implements with the same D-Bus interface.
 
+#[cfg(unix)]
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
+#[cfg(unix)]
 use zbus::blocking::Connection;
+#[cfg(unix)]
 use zvariant::Value;
 
 /// A notification request, mirroring `MainWindow::showNotification`.
@@ -35,7 +39,7 @@ impl Notifier {
     }
 }
 
-/// Starts the notification thread, which owns the D-Bus connection.
+/// Starts the notification thread.
 pub fn spawn() -> Notifier {
     let (requests, receiver) = mpsc::channel();
     thread::Builder::new()
@@ -46,6 +50,7 @@ pub fn spawn() -> Notifier {
     Notifier { requests }
 }
 
+#[cfg(unix)]
 fn run(requests: Receiver<Notification>) {
     let Ok(connection) = Connection::session() else {
         eprintln!("warning: failed to connect to the session bus for notifications");
@@ -82,5 +87,23 @@ fn run(requests: Receiver<Notification>) {
             "Notify",
             &body,
         );
+    }
+}
+
+#[cfg(windows)]
+fn run(requests: Receiver<Notification>) {
+    while let Ok(notification) = requests.recv() {
+        if crate::tray::show_balloon(&notification.title, &notification.body, notification.urgent) {
+            continue;
+        }
+
+        thread::sleep(std::time::Duration::from_millis(250));
+        if !crate::tray::show_balloon(&notification.title, &notification.body, notification.urgent)
+        {
+            eprintln!(
+                "warning: failed to show notification because the tray icon is not active: {}",
+                notification.title
+            );
+        }
     }
 }

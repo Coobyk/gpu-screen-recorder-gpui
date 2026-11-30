@@ -1,9 +1,10 @@
 name: Release
 
 # Builds on every push/PR (so the build stays green). Every push to `main`
-# bumps the patch version, commits it, tags it and publishes a GitHub Release
-# plus both AUR packages; a `v*` tag push or a manual run releases the version
-# already in Cargo.toml instead.
+# bumps the patch version and commits it; once both platform builds succeed, a
+# final publish job tags it and publishes a GitHub Release plus both AUR
+# packages. A `v*` tag push or a manual run releases the version already in
+# Cargo.toml instead.
 on:
   push:
     branches: [main]
@@ -29,8 +30,9 @@ env:
 jobs:
   # Every push to main gets its own version: the patch number is bumped and
   # committed here, and the rest of the pipeline releases that commit. The tag
-  # itself is created only once the Linux build has succeeded (see `linux`), so
-  # a failed build never leaves a tag with no release behind.
+  # itself is created in `publish-release` only after the Linux and Windows
+  # builds have both succeeded, so a failed build never leaves a tag with no
+  # release behind.
   bump:
     name: Bump version
     runs-on: ubuntu-24.04
@@ -256,50 +258,117 @@ jobs:
             SHA256SUMS
           if-no-files-found: error
 
-      - name: Publish release
-        if: needs.bump.outputs.release == 'true'
+
+  windows:
+    name: Windows x86_64
+    needs: bump
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.bump.outputs.sha }}
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test --locked -- --skip live_
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Package
+        run: |
+          $Version = [regex]::Match((Get-Content Cargo.toml -Raw), '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
+          if (-not $Version) { throw "version not found in Cargo.toml" }
+          $Zip = "${env:BIN}-${Version}-x86_64-windows.zip"
+          if (Test-Path $Zip) { Remove-Item $Zip }
+          Compress-Archive -Path "target/release/${env:BIN}.exe", "LICENSE", "README.md" -DestinationPath $Zip
+          $Hash = (Get-FileHash -Algorithm SHA256 -Path $Zip).Hash.ToLowerInvariant()
+          "$Hash  $Zip" | Out-File -FilePath SHA256SUMS.windows -Encoding ascii
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-x86_64
+          path: |
+            gpu-screen-recorder-gpui-*-x86_64-windows.zip
+            SHA256SUMS.windows
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub release
+    needs: [bump, linux, windows]
+    if: needs.bump.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.bump.outputs.sha }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-x86_64
+          path: dist/linux
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-x86_64
+          path: dist/windows
+
+      - name: Create or update the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.bump.outputs.version }}
           TAG: ${{ needs.bump.outputs.tag }}
+          SHA: ${{ needs.bump.outputs.sha }}
         run: |
           set -euo pipefail
 
-          # The bump job only commits the new version. Creating the tag here,
-          # after a successful build, keeps a broken build from leaving a tag
-          # without a release. Tag pushes already carry their tag.
           if [ "${GITHUB_EVENT_NAME}" = push ] && [ "${GITHUB_REF}" = refs/heads/main ]; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git tag -a "$TAG" -m "$TAG"
-            git push origin "$TAG"
+            if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
+              git fetch --depth=1 origin "+refs/tags/$TAG:refs/tags/$TAG"
+              tag_commit="$(git rev-parse "$TAG^{commit}")"
+              if [ "$tag_commit" != "$SHA" ]; then
+                echo "::error::remote tag $TAG points at $tag_commit, not $SHA"
+                exit 1
+              fi
+            else
+              git tag -a "$TAG" -m "$TAG"
+              git push origin "$TAG"
+            fi
           fi
 
           cat > notes.md <<'EOF'
-          Linux (x86_64) build of the GPUI frontend.
+          Linux (x86_64) and Windows (x86_64) builds of the GPUI frontend.
 
-          Requires the `gpu-screen-recorder` backend, which is **not** bundled:
-          install it from your package manager or from Flathub
-          (`com.dec05eba.gpu_screen_recorder`).
+          The Linux build requires the `gpu-screen-recorder` backend, which is
+          **not** bundled: install it from your package manager or from Flathub
+          (`com.dec05eba.gpu_screen_recorder`). The Windows build is standalone
+          and requires neither the backend nor FFmpeg.
 
-          - `*.tar.gz` — unpack and run `./install.sh`, or copy the binary and
-            the `.desktop`/icon files into place by hand.
-          - `*.deb` — `sudo apt install ./<file>.deb`.
-          - `SHA256SUMS` — checksums for the archives.
+          - `*-x86_64-linux.tar.gz` — unpack and run `./install.sh`, or copy
+            the binary and the `.desktop`/icon files into place by hand.
+          - `*_amd64.deb` — `sudo apt install ./<file>.deb`.
+          - `*-x86_64-windows.zip` — unzip and run `gpu-screen-recorder-gpui.exe`.
+          - `SHA256SUMS` — checksums for the Linux archives.
+          - `SHA256SUMS.windows` — checksum for the Windows archive.
           EOF
 
+          assets=(dist/linux/* dist/windows/*)
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" \
-              gpu-screen-recorder-gpui-*.tar.gz \
-              gpu-screen-recorder-gpui_*.deb \
-              SHA256SUMS --clobber
+            gh release upload "$TAG" "${assets[@]}" --clobber
           else
             gh release create "$TAG" \
-              gpu-screen-recorder-gpui-*.tar.gz \
-              gpu-screen-recorder-gpui_*.deb \
-              SHA256SUMS \
+              "${assets[@]}" \
               --title "GPU Screen Recorder (GPUI) ${VERSION}" \
-              --notes-file notes.md
+              --notes-file notes.md \
+              --target "$SHA"
           fi
 
   # The AUR packages are built from the same tag on Arch itself, so the binary
@@ -307,7 +376,7 @@ jobs:
   # rather than Ubuntu's.
   aur-build:
     name: Build AUR packages (Arch)
-    needs: [bump, linux]
+    needs: [bump, publish-release]
     if: needs.bump.outputs.release == 'true'
     runs-on: ubuntu-latest
     container:
@@ -387,7 +456,7 @@ jobs:
 
   aur-publish:
     name: Publish AUR packages
-    needs: [bump, linux, aur-build]
+    needs: [bump, publish-release, aur-build]
     if: needs.bump.outputs.release == 'true'
     runs-on: ubuntu-latest
     env:

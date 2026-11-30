@@ -1,8 +1,11 @@
 //! The `gpu-screen-recorder` backend: capability discovery, audio device
 //! enumeration and the recorder child process.
 
-use std::io::Write;
 use std::path::Path;
+
+#[cfg(unix)]
+use std::io::Write;
+#[cfg(unix)]
 use std::process::{Child, Command, Stdio};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -11,6 +14,7 @@ pub enum DisplayServer {
     Unknown,
     X11,
     Wayland,
+    Windows,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -55,7 +59,9 @@ pub struct SupportedVideoCodecs {
     pub hevc_hdr: bool,
     pub hevc_10bit: bool,
     pub av1: bool,
+    #[cfg_attr(windows, allow(dead_code))]
     pub av1_hdr: bool,
+    #[cfg_attr(windows, allow(dead_code))]
     pub av1_10bit: bool,
     pub vp8: bool,
     pub vp9: bool,
@@ -77,7 +83,9 @@ pub struct GsrMonitor {
 
 #[derive(Clone, Debug, Default)]
 pub struct SupportedCaptureOptions {
+    #[cfg_attr(windows, allow(dead_code))]
     pub window: bool,
+    #[cfg_attr(windows, allow(dead_code))]
     pub focused: bool,
     pub portal: bool,
     pub monitors: Vec<GsrMonitor>,
@@ -92,6 +100,7 @@ pub struct GsrInfo {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(windows, allow(dead_code))]
 pub enum GsrInfoExitStatus {
     Ok,
     FailedToRunCommand,
@@ -112,6 +121,14 @@ pub enum RunMode {
     Streaming,
 }
 
+/// Cross-platform recorder completion status.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecorderExit {
+    pub code: i32,
+    pub success: bool,
+    pub error_message: Option<String>,
+}
+
 /// A container the recorder can write into.
 pub struct Container {
     pub name: &'static str,
@@ -119,18 +136,37 @@ pub struct Container {
 }
 
 pub const SUPPORTED_CONTAINERS: &[Container] = &[
-    Container { name: "mp4", extension: "mp4" },
-    Container { name: "flv", extension: "flv" },
-    Container { name: "matroska", extension: "mkv" },
-    Container { name: "mov", extension: "mov" },
-    Container { name: "mpegts", extension: "ts" },
-    Container { name: "hls", extension: "m3u8" },
+    Container {
+        name: "mp4",
+        extension: "mp4",
+    },
+    Container {
+        name: "flv",
+        extension: "flv",
+    },
+    Container {
+        name: "matroska",
+        extension: "mkv",
+    },
+    Container {
+        name: "mov",
+        extension: "mov",
+    },
+    Container {
+        name: "mpegts",
+        extension: "ts",
+    },
+    Container {
+        name: "hls",
+        extension: "m3u8",
+    },
 ];
 
 pub fn is_inside_flatpak() -> bool {
     std::env::var_os("FLATPAK_ID").is_some()
 }
 
+#[cfg(unix)]
 fn dlopen_exists(name: &str) -> bool {
     let Ok(lib) = std::ffi::CString::new(name) else {
         return false;
@@ -146,12 +182,24 @@ fn dlopen_exists(name: &str) -> bool {
     }
 }
 
+#[cfg(unix)]
 pub fn is_cuda_installed() -> bool {
     dlopen_exists("libcuda.so.1") || dlopen_exists("libcuda.so")
 }
 
+#[cfg(unix)]
 pub fn is_nvenc_installed() -> bool {
     dlopen_exists("libnvidia-encode.so.1")
+}
+
+#[cfg(windows)]
+pub fn is_cuda_installed() -> bool {
+    crate::windows_backend::is_cuda_installed()
+}
+
+#[cfg(windows)]
+pub fn is_nvenc_installed() -> bool {
+    crate::windows_backend::is_nvenc_installed()
 }
 
 pub fn get_date_str() -> String {
@@ -191,6 +239,7 @@ pub fn create_directory(path: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(path)
 }
 
+#[cfg(unix)]
 pub fn list_audio_devices() -> Vec<AudioInput> {
     let mut result = Vec::new();
     let Ok(output) = Command::new("gpu-screen-recorder")
@@ -212,6 +261,7 @@ pub fn list_audio_devices() -> Vec<AudioInput> {
     result
 }
 
+#[cfg(unix)]
 pub fn list_application_audio() -> Vec<String> {
     let Ok(output) = Command::new("gpu-screen-recorder")
         .arg("--list-application-audio")
@@ -226,7 +276,18 @@ pub fn list_application_audio() -> Vec<String> {
         .collect()
 }
 
+#[cfg(windows)]
+pub fn list_audio_devices() -> Vec<AudioInput> {
+    crate::windows_backend::list_audio_devices()
+}
+
+#[cfg(windows)]
+pub fn list_application_audio() -> Vec<String> {
+    crate::windows_backend::list_application_audio()
+}
+
 /// Runs `gpu-screen-recorder --info` and parses its sectioned output.
+#[cfg(unix)]
 pub fn get_gpu_screen_recorder_info() -> (GsrInfo, GsrInfoExitStatus) {
     let mut info = GsrInfo::default();
 
@@ -336,11 +397,27 @@ pub fn get_gpu_screen_recorder_info() -> (GsrInfo, GsrInfoExitStatus) {
     (info, status)
 }
 
+#[cfg(windows)]
+pub fn get_gpu_screen_recorder_info() -> (GsrInfo, GsrInfoExitStatus) {
+    crate::windows_backend::get_gpu_screen_recorder_info()
+}
+
+#[cfg(unix)]
+fn recorder_exit(status: std::process::ExitStatus) -> RecorderExit {
+    RecorderExit {
+        code: status.code().unwrap_or(-1),
+        success: status.success(),
+        error_message: None,
+    }
+}
+
 /// A running `gpu-screen-recorder` process.
+#[cfg(unix)]
 pub struct Recorder {
     pub child: Child,
 }
 
+#[cfg(unix)]
 impl Recorder {
     /// Spawns the recorder. `args` excludes the program name.
     pub fn spawn(args: &[String]) -> std::io::Result<Self> {
@@ -404,19 +481,53 @@ impl Recorder {
     ///
     /// A recorder that has already exited is reaped without being signalled,
     /// matching the `waitpid(WNOHANG)` / `kill(SIGINT)` dance in the Qt frontend.
-    pub fn stop(&mut self) -> Option<std::process::ExitStatus> {
+    pub fn stop(&mut self) -> Option<RecorderExit> {
         if let Ok(Some(status)) = self.child.try_wait() {
-            return Some(status);
+            return Some(recorder_exit(status));
         }
         self.interrupt();
-        self.child.wait().ok()
+        self.child.wait().ok().map(recorder_exit)
     }
 
     /// Non-blocking check for process exit.
-    pub fn try_wait(&mut self) -> Option<std::process::ExitStatus> {
+    pub fn try_wait(&mut self) -> Option<RecorderExit> {
         match self.child.try_wait() {
-            Ok(Some(status)) => Some(status),
+            Ok(Some(status)) => Some(recorder_exit(status)),
             _ => None,
         }
+    }
+}
+
+/// A running native Windows recorder pipeline.
+#[cfg(windows)]
+pub struct Recorder {
+    inner: crate::windows_backend::WindowsRecorder,
+}
+
+#[cfg(windows)]
+impl Recorder {
+    /// Spawns the recorder. `args` excludes the program name.
+    pub fn spawn(args: &[String]) -> std::io::Result<Self> {
+        crate::windows_backend::WindowsRecorder::spawn(args).map(|inner| Self { inner })
+    }
+
+    /// Toggles pause/unpause inside the recorder.
+    pub fn toggle_pause(&self) {
+        self.inner.toggle_pause();
+    }
+
+    /// Saves the current replay buffer.
+    pub fn save_replay(&self) {
+        self.inner.save_replay();
+    }
+
+    /// Stops the recorder and returns its exit status, if any.
+    pub fn stop(&mut self) -> Option<RecorderExit> {
+        self.inner.stop()
+    }
+
+    /// Non-blocking check for recorder exit.
+    pub fn try_wait(&mut self) -> Option<RecorderExit> {
+        self.inner.try_wait()
     }
 }

@@ -2,6 +2,7 @@
 //! (`$XDG_CONFIG_HOME/gpu-screen-recorder/config`), with one `key value`
 //! pair per line.
 
+#[cfg(unix)]
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -143,12 +144,26 @@ pub struct Config {
     pub replay_config: ReplayConfig,
 }
 
+#[cfg(unix)]
 pub fn get_home_dir() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp"))
 }
 
+#[cfg(windows)]
+pub fn get_home_dir() -> PathBuf {
+    std::env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .or_else(|| {
+            let mut combined = std::env::var_os("HOMEDRIVE")?;
+            combined.push(std::env::var_os("HOMEPATH")?);
+            Some(PathBuf::from(combined))
+        })
+        .unwrap_or_else(std::env::temp_dir)
+}
+
+#[cfg(unix)]
 pub fn get_config_dir() -> PathBuf {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -156,7 +171,17 @@ pub fn get_config_dir() -> PathBuf {
     base.join("gpu-screen-recorder")
 }
 
+#[cfg(windows)]
+pub fn get_config_dir() -> PathBuf {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("APPDATA").map(PathBuf::from))
+        .unwrap_or_else(|| get_home_dir().join("AppData").join("Roaming"));
+    base.join("gpu-screen-recorder")
+}
+
 /// Reads `~/.config/user-dirs.dirs` and returns the `XDG_*_DIR` variables.
+#[cfg(unix)]
 fn get_xdg_variables() -> HashMap<String, String> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -189,12 +214,31 @@ fn get_xdg_variables() -> HashMap<String, String> {
     result
 }
 
+#[cfg(unix)]
 pub fn get_videos_dir() -> PathBuf {
     let xdg = get_xdg_variables();
     match xdg.get("XDG_VIDEOS_DIR") {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
         _ => get_home_dir().join("Videos"),
     }
+}
+
+#[cfg(windows)]
+pub fn get_videos_dir() -> PathBuf {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_Videos, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+
+    unsafe {
+        if let Ok(path) = SHGetKnownFolderPath(&FOLDERID_Videos, KF_FLAG_DEFAULT, None) {
+            let path_string = path.to_string().ok();
+            CoTaskMemFree(Some(path.as_ptr() as *const core::ffi::c_void));
+            if let Some(path_string) = path_string.filter(|path| !path.is_empty()) {
+                return PathBuf::from(path_string);
+            }
+        }
+    }
+
+    get_home_dir().join("Videos")
 }
 
 fn parse_i32(value: &str) -> i32 {
@@ -207,8 +251,14 @@ fn parse_bool(value: &str) -> bool {
 
 fn parse_hotkey(value: &str) -> ConfigHotkey {
     let mut parts = value.split_whitespace();
-    let keysym = parts.next().and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
-    let modifiers = parts.next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+    let keysym = parts
+        .next()
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(0);
+    let modifiers = parts
+        .next()
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(0);
     ConfigHotkey { keysym, modifiers }
 }
 
@@ -223,7 +273,14 @@ pub fn read_config() -> (Config, bool) {
         return (config, true);
     };
 
+    apply_config_text(&mut config, &content);
+
+    (config, false)
+}
+
+fn apply_config_text(config: &mut Config, content: &str) {
     for line in content.split('\n') {
+        let line = line.trim_end_matches('\r');
         let Some((key, value)) = line.split_once(' ') else {
             if !line.is_empty() {
                 eprintln!("Warning: Invalid config option format: {line}");
@@ -233,10 +290,8 @@ pub fn read_config() -> (Config, bool) {
         if key.is_empty() || value.is_empty() {
             continue;
         }
-        apply_option(&mut config, key, value);
+        apply_option(config, key, value);
     }
-
-    (config, false)
 }
 
 fn apply_option(config: &mut Config, key: &str, value: &str) {
@@ -320,6 +375,14 @@ pub fn save_config(config: &Config) {
         return;
     }
 
+    let out = serialize_config(config);
+    let path = dir.join("config");
+    if let Err(err) = std::fs::write(&path, out) {
+        eprintln!("Warning: Failed to create config file: {err}");
+    }
+}
+
+fn serialize_config(config: &Config) -> String {
     let mut out = String::with_capacity(2048);
     let main = &config.main_config;
     let mut push = |key: &str, value: String| {
@@ -331,7 +394,10 @@ pub fn save_config(config: &Config) {
 
     push("main.record_area_option", main.record_area_option.clone());
     push("main.record_area_width", main.record_area_width.to_string());
-    push("main.record_area_height", main.record_area_height.to_string());
+    push(
+        "main.record_area_height",
+        main.record_area_height.to_string(),
+    );
     push("main.video_width", main.video_width.to_string());
     push("main.video_height", main.video_height.to_string());
     push("main.fps", main.fps.to_string());
@@ -396,7 +462,10 @@ pub fn save_config(config: &Config) {
 
     let streaming = &config.streaming_config;
     push("streaming.service", streaming.streaming_service.clone());
-    push("streaming.youtube.key", streaming.youtube.stream_key.clone());
+    push(
+        "streaming.youtube.key",
+        streaming.youtube.stream_key.clone(),
+    );
     push("streaming.twitch.key", streaming.twitch.stream_key.clone());
     push("streaming.custom.url", streaming.custom.url.clone());
     push(
@@ -435,10 +504,7 @@ pub fn save_config(config: &Config) {
 
     drop(push);
 
-    let path = dir.join("config");
-    if let Err(err) = std::fs::write(&path, out) {
-        eprintln!("Warning: Failed to create config file: {err}");
-    }
+    out
 }
 
 fn bool_str(value: bool) -> String {
@@ -447,4 +513,185 @@ fn bool_str(value: bool) -> String {
 
 fn hotkey_str(hotkey: ConfigHotkey) -> String {
     format!("{} {}", hotkey.keysym, hotkey.modifiers)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_round_trips_through_crlf_text() {
+        let mut config = Config::default();
+        config.main_config.record_area_option = "window".to_owned();
+        config.main_config.video_width = 1920;
+        config.main_config.video_height = 1080;
+        config.main_config.fps = 144;
+        config.main_config.audio_input = vec!["Default output".to_owned(), "Microphone".to_owned()];
+        config.main_config.merge_audio_tracks = false;
+        config.main_config.hide_window_when_recording = true;
+        config.streaming_config.streaming_service = "twitch".to_owned();
+        config.streaming_config.start_stop_recording_hotkey = ConfigHotkey {
+            keysym: 120,
+            modifiers: 1,
+        };
+        config.record_config.save_directory = r"D:\Videos".to_owned();
+        config.record_config.container = "mkv".to_owned();
+        config.record_config.start_stop_recording_hotkey = ConfigHotkey {
+            keysym: 121,
+            modifiers: 5,
+        };
+        config.record_config.pause_unpause_recording_hotkey = ConfigHotkey {
+            keysym: 122,
+            modifiers: 9,
+        };
+        config.replay_config.save_directory = r"D:\Replays".to_owned();
+        config.replay_config.replay_time = 90;
+        config.replay_config.save_recording_hotkey = ConfigHotkey {
+            keysym: 123,
+            modifiers: 13,
+        };
+
+        let serialized = serialize_config(&config);
+        assert!(serialized.contains("main.audio_input Default output\n"));
+        assert!(serialized.contains("main.audio_input Microphone\n"));
+        assert!(serialized.contains("record.start_stop_recording_hotkey 121 5\n"));
+
+        let crlf = serialized.replace('\n', "\r\n");
+        let mut parsed = Config::default();
+        apply_config_text(&mut parsed, &crlf);
+
+        assert_eq!(parsed.main_config.record_area_option, "window");
+        assert_eq!(parsed.main_config.video_width, 1920);
+        assert_eq!(parsed.main_config.video_height, 1080);
+        assert_eq!(parsed.main_config.fps, 144);
+        assert_eq!(
+            parsed.main_config.audio_input,
+            vec!["Default output".to_owned(), "Microphone".to_owned()]
+        );
+        assert!(!parsed.main_config.merge_audio_tracks);
+        assert!(parsed.main_config.hide_window_when_recording);
+        assert_eq!(parsed.streaming_config.streaming_service, "twitch");
+        assert_eq!(
+            parsed.streaming_config.start_stop_recording_hotkey,
+            ConfigHotkey {
+                keysym: 120,
+                modifiers: 1,
+            }
+        );
+        assert_eq!(parsed.record_config.save_directory, r"D:\Videos");
+        assert_eq!(parsed.record_config.container, "mkv");
+        assert_eq!(
+            parsed.record_config.start_stop_recording_hotkey,
+            ConfigHotkey {
+                keysym: 121,
+                modifiers: 5,
+            }
+        );
+        assert_eq!(
+            parsed.record_config.pause_unpause_recording_hotkey,
+            ConfigHotkey {
+                keysym: 122,
+                modifiers: 9,
+            }
+        );
+        assert_eq!(parsed.replay_config.save_directory, r"D:\Replays");
+        assert_eq!(parsed.replay_config.replay_time, 90);
+        assert_eq!(
+            parsed.replay_config.save_recording_hotkey,
+            ConfigHotkey {
+                keysym: 123,
+                modifiers: 13,
+            }
+        );
+    }
+
+    #[cfg(windows)]
+    mod windows_paths {
+        use super::*;
+        use std::ffi::OsString;
+        use std::sync::Mutex;
+
+        static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+        struct EnvGuard(Vec<(&'static str, Option<OsString>)>);
+
+        impl EnvGuard {
+            fn capture(keys: &[&'static str]) -> Self {
+                Self(
+                    keys.iter()
+                        .map(|key| (*key, std::env::var_os(key)))
+                        .collect(),
+                )
+            }
+
+            fn set(key: &'static str, value: &str) {
+                unsafe { std::env::set_var(key, value) };
+            }
+
+            fn remove(key: &'static str) {
+                unsafe { std::env::remove_var(key) };
+            }
+        }
+
+        impl Drop for EnvGuard {
+            fn drop(&mut self) {
+                for (key, value) in &self.0 {
+                    unsafe {
+                        if let Some(value) = value {
+                            std::env::set_var(key, value);
+                        } else {
+                            std::env::remove_var(key);
+                        }
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn windows_home_config_and_video_paths_resolve() {
+            let _lock = ENV_LOCK.lock().unwrap();
+            let _guard = EnvGuard::capture(&[
+                "USERPROFILE",
+                "HOMEDRIVE",
+                "HOMEPATH",
+                "XDG_CONFIG_HOME",
+                "APPDATA",
+            ]);
+
+            EnvGuard::set("USERPROFILE", r"C:\Users\Recorder");
+            EnvGuard::set("HOMEDRIVE", "D:");
+            EnvGuard::set("HOMEPATH", r"\Ignored");
+            assert_eq!(get_home_dir(), PathBuf::from(r"C:\Users\Recorder"));
+
+            EnvGuard::remove("USERPROFILE");
+            EnvGuard::set("HOMEDRIVE", "D:");
+            EnvGuard::set("HOMEPATH", r"\Users\Recorder");
+            assert_eq!(get_home_dir(), PathBuf::from(r"D:\Users\Recorder"));
+
+            EnvGuard::set("XDG_CONFIG_HOME", r"E:\ConfigBase");
+            EnvGuard::set("APPDATA", r"F:\AppData");
+            assert_eq!(
+                get_config_dir(),
+                PathBuf::from(r"E:\ConfigBase").join("gpu-screen-recorder")
+            );
+
+            EnvGuard::remove("XDG_CONFIG_HOME");
+            assert_eq!(
+                get_config_dir(),
+                PathBuf::from(r"F:\AppData").join("gpu-screen-recorder")
+            );
+
+            EnvGuard::remove("APPDATA");
+            EnvGuard::set("USERPROFILE", r"C:\Users\Recorder");
+            assert_eq!(
+                get_config_dir(),
+                PathBuf::from(r"C:\Users\Recorder")
+                    .join("AppData")
+                    .join("Roaming")
+                    .join("gpu-screen-recorder")
+            );
+
+            assert!(!get_videos_dir().as_os_str().is_empty());
+        }
+    }
 }

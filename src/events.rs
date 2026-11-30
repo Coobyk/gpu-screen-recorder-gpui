@@ -45,6 +45,7 @@ impl ShortcutId {
         ShortcutId::SaveReplay,
     ];
 
+    #[cfg(unix)]
     pub fn portal_id(self) -> &'static str {
         match self {
             ShortcutId::StartStopRecording => "gpu_screen_recorder_start_stop_recording",
@@ -61,6 +62,7 @@ impl ShortcutId {
         }
     }
 
+    #[cfg(unix)]
     pub fn from_portal_id(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|s| s.portal_id() == id)
     }

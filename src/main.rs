@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 //! Entry point.
 //!
 //! Mirrors the Qt frontend's `main()`: refuse to run as root, read the config,
@@ -15,14 +17,16 @@ mod text_input;
 mod theme;
 mod tray;
 mod widgets;
+#[cfg(windows)]
+mod windows_backend;
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use gpui::{
-    App, Bounds, Context, Global, IntoElement, QuitMode, Render, SharedString, Window, WindowBounds,
-    WindowOptions, div, prelude::*, px, size,
+    App, Bounds, Context, Global, IntoElement, QuitMode, Render, SharedString, Window,
+    WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
 
 use crate::app::GsrApp;
@@ -38,10 +42,79 @@ const APP_ID: &str = "com.coobyk.gpu_screen_recorder";
 /// Set by the termination signals and drained by the UI pump, which then runs
 /// the same graceful shutdown as the tray's "Exit".
 static TERMINATE_REQUESTED: AtomicBool = AtomicBool::new(false);
+static SHUTDOWN_PUMP_ACTIVE: AtomicBool = AtomicBool::new(false);
+static SHUTDOWN_COMPLETED: AtomicBool = AtomicBool::new(false);
+static SHUTDOWN_LOCK: Mutex<()> = Mutex::new(());
+static SHUTDOWN_CONDVAR: Condvar = Condvar::new();
 
+fn lock_shutdown() -> std::sync::MutexGuard<'static, ()> {
+    SHUTDOWN_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+pub(crate) fn set_shutdown_pump_active(active: bool) {
+    let _guard = lock_shutdown();
+    SHUTDOWN_PUMP_ACTIVE.store(active, Ordering::SeqCst);
+    SHUTDOWN_CONDVAR.notify_all();
+}
+
+pub(crate) fn mark_shutdown_complete() {
+    let _guard = lock_shutdown();
+    SHUTDOWN_COMPLETED.store(true, Ordering::SeqCst);
+    SHUTDOWN_CONDVAR.notify_all();
+}
+
+#[cfg(windows)]
+fn wait_for_shutdown_completion(timeout: Duration) -> bool {
+    let started = std::time::Instant::now();
+    let mut guard = lock_shutdown();
+    if !SHUTDOWN_PUMP_ACTIVE.load(Ordering::SeqCst) {
+        return SHUTDOWN_COMPLETED.load(Ordering::SeqCst);
+    }
+
+    while !SHUTDOWN_COMPLETED.load(Ordering::SeqCst) {
+        if !SHUTDOWN_PUMP_ACTIVE.load(Ordering::SeqCst) {
+            return false;
+        }
+        let elapsed = started.elapsed();
+        if elapsed >= timeout {
+            return false;
+        }
+        let (next_guard, wait_result) = SHUTDOWN_CONDVAR
+            .wait_timeout(guard, timeout - elapsed)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard = next_guard;
+        if wait_result.timed_out() {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(unix)]
 extern "C" fn request_termination(_signal: libc::c_int) {
     // Only async-signal-safe work: flipping an atomic.
     TERMINATE_REQUESTED.store(true, Ordering::SeqCst);
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn request_termination(ctrl_type: u32) -> windows_core::BOOL {
+    use windows::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT};
+
+    if matches!(
+        ctrl_type,
+        CTRL_C_EVENT | CTRL_BREAK_EVENT | CTRL_CLOSE_EVENT
+    ) {
+        TERMINATE_REQUESTED.store(true, Ordering::SeqCst);
+        // Windows gives a close handler only a small budget before it kills the
+        // process. Use most of that budget to let the UI pump stop and finalize
+        // the recorder, but never wait forever when no pump is running.
+        let completed = wait_for_shutdown_completion(Duration::from_secs(4));
+        windows_core::BOOL(if completed { 1 } else { 0 })
+    } else {
+        windows_core::BOOL(0)
+    }
 }
 
 /// Turns Ctrl+C and `kill` into an orderly shutdown instead of an abrupt exit,
@@ -49,12 +122,26 @@ extern "C" fn request_termination(_signal: libc::c_int) {
 ///
 /// Installed only once the main window exists: the startup-error window has no
 /// pump to drain the flag, so it keeps the default (terminating) disposition.
+#[cfg(unix)]
 fn install_termination_handler() {
     let handler = request_termination as *const () as libc::sighandler_t;
     unsafe {
         libc::signal(libc::SIGINT, handler);
         libc::signal(libc::SIGTERM, handler);
         libc::signal(libc::SIGHUP, handler);
+    }
+}
+
+/// Win32 console control events are the closest equivalent to the Unix signal
+/// handlers above. The handler waits briefly for the UI pump to finalize the
+/// recording; if no pump is active or the bounded wait expires, returning false
+/// lets Windows use its normal terminating disposition instead of hanging.
+#[cfg(windows)]
+fn install_termination_handler() {
+    use windows::Win32::System::Console::SetConsoleCtrlHandler;
+
+    if let Err(err) = unsafe { SetConsoleCtrlHandler(Some(request_termination), true) } {
+        eprintln!("warning: failed to install console control handler: {err}");
     }
 }
 
@@ -72,6 +159,7 @@ fn main() {
     // `gpu-screen-recorder --info` output is locale independent. Numeral parsing
     // in Rust is already locale independent, but the neighbouring C libraries
     // loaded into the process (fontconfig, xkbcommon) still consult it.
+    #[cfg(unix)]
     unsafe {
         libc::setlocale(libc::LC_ALL, c"C".as_ptr());
     }
@@ -80,6 +168,7 @@ fn main() {
     let use_old_ui = args.iter().any(|arg| arg == "use-old-ui");
     let launched_by_daemon = args.iter().any(|arg| arg == "gsr-ui");
 
+    #[cfg(unix)]
     if unsafe { libc::geteuid() } == 0 {
         eprintln!("Error: don't run as root");
         std::process::exit(1);
@@ -120,9 +209,12 @@ fn main() {
         let tray_handle = tray::spawn(tray_state.clone(), events.sender.clone());
         let notifier = notify::spawn();
 
-        // A global shortcut portal session only exists on Wayland; on X11 the
-        // Qt frontend never registered shortcuts either.
-        if gsr_info.system_info.display_server == DisplayServer::Wayland {
+        // Wayland uses the global-shortcut portal while Windows uses native
+        // Win32 hotkeys; on X11 the Qt frontend never registered shortcuts either.
+        if matches!(
+            gsr_info.system_info.display_server,
+            DisplayServer::Wayland | DisplayServer::Windows
+        ) {
             let service = shortcuts::spawn(events.sender.clone());
             service.bind(ShortcutId::ALL);
             cx.set_global(Shortcuts(service));
@@ -186,6 +278,7 @@ fn main() {
                             else {
                                 return;
                             };
+                            set_shutdown_pump_active(true);
                             loop {
                                 timer.timer(Duration::from_millis(200)).await;
                                 let Ok(true) = cx.update(|window, cx| {
@@ -202,6 +295,7 @@ fn main() {
                                     break;
                                 };
                             }
+                            set_shutdown_pump_active(false);
                         })
                         .detach();
 
@@ -244,7 +338,29 @@ fn validate_startup(
             );
         }
         GsrInfoExitStatus::NoDrmCard => {
-            return error("Failed to find a valid DRM card.".to_owned());
+            let message = if gsr_info.system_info.display_server == DisplayServer::Windows {
+                "Failed to find an active display output via DXGI."
+            } else {
+                "Failed to find a valid DRM card."
+            };
+            return error(message.to_owned());
+        }
+    }
+
+    if gsr_info.system_info.display_server == DisplayServer::Windows {
+        if gsr_info.supported_capture_options.monitors.is_empty() {
+            return error(
+                "Failed to find an active display output through DXGI. The native Windows backend requires at least one DXGI monitor attached to the desktop."
+                    .to_owned(),
+            );
+        }
+
+        let codecs = &gsr_info.supported_video_codecs;
+        if !(codecs.h264 || codecs.h264_software || codecs.hevc) {
+            return error(
+                "No usable H.264 or HEVC video encoder was found through Media Foundation. Install or repair the Windows Media Foundation H.264/HEVC encoder support and your GPU drivers."
+                    .to_owned(),
+            );
         }
     }
 
@@ -252,7 +368,9 @@ fn validate_startup(
         return error("Neither X11 nor Wayland is running.".to_owned());
     }
 
-    if gsr_info.gpu_info.vendor == GpuVendor::Nvidia {
+    if gsr_info.gpu_info.vendor == GpuVendor::Nvidia
+        && gsr_info.system_info.display_server != DisplayServer::Windows
+    {
         if !gsr::is_cuda_installed() {
             return error(
                 "CUDA is not installed. GPU Screen Recorder requires CUDA for NVIDIA GPUs."
@@ -311,14 +429,12 @@ impl Render for StartupErrorView {
             .text_color(theme::TEXT)
             .child(widgets::heading(self.title.clone()))
             .child(div().flex_1().text_sm().child(self.message.clone()))
-            .child(
-                div().flex().flex_row().justify_end().child(widgets::button(
-                    "startup-error-ok",
-                    "OK",
-                    widgets::ButtonKind::Primary,
-                    true,
-                    |_event, _window, cx| cx.quit(),
-                )),
-            )
+            .child(div().flex().flex_row().justify_end().child(widgets::button(
+                "startup-error-ok",
+                "OK",
+                widgets::ButtonKind::Primary,
+                true,
+                |_event, _window, cx| cx.quit(),
+            )))
     }
 }

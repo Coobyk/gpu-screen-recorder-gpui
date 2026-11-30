@@ -19,6 +19,7 @@ gpui_platform = { package = "gpui-platform-gpui-unofficial", version = "=1.24.2"
 # Text input grapheme handling.
 unicode-segmentation = "1.12"
 
+[target.'cfg(unix)'.dependencies]
 # Signals (SIGINT/SIGUSR1/SIGUSR2) and prctl for the recorder child process.
 libc = "0.2"
 
@@ -26,9 +27,37 @@ libc = "0.2"
 # `tokio` (ksni's default) must be off so the two do not collide.
 ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
 
-# D-Bus client for the org.freedesktop.portal.GlobalShortcuts portal.
+# D-Bus client for the org.freedesktop.portal.GlobalShortcuts portal and
+# org.freedesktop.Notifications.
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 zvariant = "5"
+
+[target.'cfg(windows)'.dependencies]
+windows-core = "0.62"
+windows = { version = "0.62", features = [
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Media",
+    "Win32_Media_Audio",
+    "Win32_Media_KernelStreaming",
+    "Win32_Media_MediaFoundation",
+    "Win32_Media_Multimedia",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [profile.release]
 opt-level = 2

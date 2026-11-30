@@ -22,7 +22,7 @@ use crate::gsr::{self, GsrInfo, Recorder, RunMode};
 use crate::notify::Notifier;
 use crate::text_input::{InputFilter, TextInput};
 use crate::theme;
-use crate::tray::{GsrTray, TrayPage, TrayState};
+use crate::tray::{TrayHandle, TrayPage, TrayState};
 use crate::widgets::{self, ButtonKind};
 
 /// The four pages, in the same order as the Qt frontend's `QStackedWidget`
@@ -79,24 +79,36 @@ struct Dialog {
 }
 
 /// How the recorder child process ended.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct ProcessExit {
     code: i32,
     success: bool,
+    error_message: Option<String>,
 }
 
 impl ProcessExit {
-    fn from_status(status: Option<std::process::ExitStatus>) -> Self {
+    fn from_status(status: Option<gsr::RecorderExit>) -> Self {
         match status {
             Some(status) => Self {
-                code: status.code().unwrap_or(-1),
-                success: status.success(),
+                code: status.code,
+                success: status.success,
+                error_message: status.error_message,
             },
-            // No child was running: the Qt frontend treats this as success.
+            // No recorder was running: the Qt frontend treats this as success.
             None => Self {
                 code: -1,
                 success: true,
+                error_message: None,
             },
+        }
+    }
+
+    fn failure_message(&self, fallback: &str) -> String {
+        match self.error_message.as_deref() {
+            Some(detail) if !detail.trim().is_empty() => {
+                format!("{}: {detail}", fallback.trim_end_matches('.'))
+            }
+            _ => fallback.to_owned(),
         }
     }
 }
@@ -119,8 +131,11 @@ const FRAMERATE_MODES: &[(&str, &str)] = &[
     ("Constant", "cfr"),
     ("Variable", "vfr"),
 ];
-const STREAM_SERVICES: &[(&str, &str)] =
-    &[("Twitch", "twitch"), ("Youtube", "youtube"), ("Custom", "custom")];
+const STREAM_SERVICES: &[(&str, &str)] = &[
+    ("Twitch", "twitch"),
+    ("Youtube", "youtube"),
+    ("Custom", "custom"),
+];
 
 const LABEL_WIDTH: f32 = 170.;
 
@@ -193,7 +208,7 @@ pub struct GsrApp {
     window_hidden: bool,
 
     tray_state: Arc<Mutex<TrayState>>,
-    tray_handle: Option<ksni::blocking::Handle<GsrTray>>,
+    tray_handle: Option<TrayHandle>,
     notifier: Notifier,
     events: Arc<Mutex<Receiver<AppEvent>>>,
 }
@@ -206,7 +221,7 @@ impl GsrApp {
         gsr_info: GsrInfo,
         events: EventChannel,
         tray_state: Arc<Mutex<TrayState>>,
-        tray_handle: Option<ksni::blocking::Handle<GsrTray>>,
+        tray_handle: Option<TrayHandle>,
         notifier: Notifier,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -257,10 +272,20 @@ impl GsrApp {
 
         let mut app = Self {
             record_area: 0,
-            view: index_of(VIEWS, if main.advanced_view { "advanced" } else { "simple" }),
+            view: index_of(
+                VIEWS,
+                if main.advanced_view {
+                    "advanced"
+                } else {
+                    "simple"
+                },
+            ),
             quality: index_of(QUALITIES, &normalize(&main.quality, QUALITIES, "very_high")),
             codec: 0,
-            audio_codec: index_of(AUDIO_CODECS, &normalize(&main.audio_codec, AUDIO_CODECS, "opus")),
+            audio_codec: index_of(
+                AUDIO_CODECS,
+                &normalize(&main.audio_codec, AUDIO_CODECS, "opus"),
+            ),
             color_range: index_of(
                 COLOR_RANGES,
                 &normalize(&main.color_range, COLOR_RANGES, "limited"),
@@ -282,10 +307,7 @@ impl GsrApp {
             record_container: 0,
             replay_container: 0,
             custom_container: 0,
-            stream_service: index_of(
-                STREAM_SERVICES,
-                &config.streaming_config.streaming_service,
-            ),
+            stream_service: index_of(STREAM_SERVICES, &config.streaming_config.streaming_service),
             area_width: new_number_field(cx, area_width),
             area_height: new_number_field(cx, area_height),
             video_width: new_number_field(cx, video_width),
@@ -344,8 +366,14 @@ impl GsrApp {
             let wanted = if wanted.is_empty() { "auto" } else { &wanted };
             index_of_owned(&options, wanted)
         };
-        app.record_container = container_index(&app.container_options(), &app.config.record_config.container);
-        app.replay_container = container_index(&app.container_options(), &app.config.replay_config.container);
+        app.record_container = container_index(
+            &app.container_options(),
+            &app.config.record_config.container,
+        );
+        app.replay_container = container_index(
+            &app.container_options(),
+            &app.config.replay_config.container,
+        );
         app.custom_container = container_index(
             &app.container_options(),
             &app.config.streaming_config.custom.container,
@@ -424,25 +452,36 @@ impl GsrApp {
         let mut options = Vec::new();
         for monitor in &self.gsr_info.supported_capture_options.monitors {
             options.push((
-                format!("Monitor {} ({}x{})", monitor.name, monitor.width, monitor.height),
+                format!(
+                    "Monitor {} ({}x{})",
+                    monitor.name, monitor.width, monitor.height
+                ),
                 monitor.name.clone(),
             ));
         }
-        let portal_label = if self.gsr_info.supported_capture_options.portal {
-            "Desktop portal (HDR not supported)"
-        } else {
-            "Desktop portal (Not available on your system)"
-        };
-        options.push((portal_label.to_owned(), "portal".to_owned()));
+        if !self.on_windows() {
+            let portal_label = if self.gsr_info.supported_capture_options.portal {
+                "Desktop portal (HDR not supported)"
+            } else {
+                "Desktop portal (Not available on your system)"
+            };
+            options.push((portal_label.to_owned(), "portal".to_owned()));
+        }
         options
     }
 
     fn container_options(&self) -> Vec<(String, String)> {
         let mut options: Vec<(String, String)> = gsr::SUPPORTED_CONTAINERS
             .iter()
+            .filter(|container| {
+                !self.on_windows() || matches!(container.name, "mp4" | "flv" | "matroska" | "mov")
+            })
             .map(|container| (container.extension.to_owned(), container.name.to_owned()))
             .collect();
-        if self.gsr_info.supported_video_codecs.vp8 || self.gsr_info.supported_video_codecs.vp9 {
+        if !self.on_windows()
+            && (self.gsr_info.supported_video_codecs.vp8
+                || self.gsr_info.supported_video_codecs.vp9)
+        {
             options.push(("webm".to_owned(), "webm".to_owned()));
         }
         options
@@ -450,6 +489,27 @@ impl GsrApp {
 
     fn codec_options(&self) -> Vec<(String, String)> {
         let codecs = &self.gsr_info.supported_video_codecs;
+        if self.on_windows() {
+            let mut options = vec![("Auto (Recommended)".to_owned(), "auto".to_owned())];
+            let mut push = |label: &str, id: &str, available: bool| {
+                if available {
+                    options.push((label.to_owned(), id.to_owned()));
+                }
+            };
+            push(
+                "H264 (Largest file size, best software compatibility)",
+                "h264",
+                codecs.h264,
+            );
+            push("HEVC", "hevc", codecs.hevc);
+            push(
+                "H264 Software Encoder (Not recommended, slow)",
+                "h264_software",
+                codecs.h264_software,
+            );
+            return options;
+        }
+
         let mut options = vec![("Auto (Recommended)".to_owned(), "auto".to_owned())];
         let mut push = |label: &str, id: &str, available: bool| {
             options.push((
@@ -492,13 +552,19 @@ impl GsrApp {
             SelectKey::View => pairs(VIEWS),
             SelectKey::Quality => pairs(QUALITIES),
             SelectKey::Codec => self.codec_options(),
-            SelectKey::AudioCodec => pairs(AUDIO_CODECS),
+            SelectKey::AudioCodec => {
+                if self.on_windows() {
+                    pairs(&AUDIO_CODECS[1..])
+                } else {
+                    pairs(AUDIO_CODECS)
+                }
+            }
             SelectKey::ColorRange => pairs(COLOR_RANGES),
             SelectKey::FramerateMode => pairs(FRAMERATE_MODES),
             SelectKey::StreamService => pairs(STREAM_SERVICES),
-            SelectKey::RecordContainer | SelectKey::ReplayContainer | SelectKey::CustomContainer => {
-                self.container_options()
-            }
+            SelectKey::RecordContainer
+            | SelectKey::ReplayContainer
+            | SelectKey::CustomContainer => self.container_options(),
             SelectKey::AudioDevice(_) => self
                 .audio_inputs
                 .iter()
@@ -541,7 +607,8 @@ impl GsrApp {
             SelectKey::RecordArea => self.record_area = index,
             SelectKey::View => {
                 self.view = index;
-                self.config.main_config.advanced_view = self.value_of(SelectKey::View) == "advanced";
+                self.config.main_config.advanced_view =
+                    self.value_of(SelectKey::View) == "advanced";
             }
             SelectKey::Quality => self.quality = index,
             SelectKey::Codec => self.codec = index,
@@ -585,7 +652,14 @@ impl GsrApp {
         options[index].0.clone()
     }
 
-    fn read_int(&self, field: &Entity<TextInput>, min: i32, max: i32, fallback: i32, cx: &App) -> i32 {
+    fn read_int(
+        &self,
+        field: &Entity<TextInput>,
+        min: i32,
+        max: i32,
+        fallback: i32,
+        cx: &App,
+    ) -> i32 {
         field
             .read(cx)
             .value_i32()
@@ -607,6 +681,26 @@ impl GsrApp {
 
     fn on_x11(&self) -> bool {
         self.gsr_info.system_info.display_server == gsr::DisplayServer::X11
+    }
+
+    fn on_windows(&self) -> bool {
+        self.gsr_info.system_info.display_server == gsr::DisplayServer::Windows
+    }
+
+    fn capture_active(&self) -> bool {
+        self.recorder.is_some() || self.recording || self.replaying || self.streaming
+    }
+
+    fn capture_start_blocked(&self) -> bool {
+        if !self.capture_active() {
+            return false;
+        }
+        self.notify(
+            "GPU Screen Recorder",
+            "Stop the active capture first.",
+            true,
+        );
+        true
     }
 
     // ------------------------------------------------------------- lifecycle
@@ -631,7 +725,7 @@ impl GsrApp {
         // The guard must be released before this call: refreshing the menu locks
         // the same state from the tray thread.
         if let Some(handle) = &self.tray_handle {
-            let _ = handle.update(|_| {});
+            handle.refresh();
         }
         let _ = cx;
     }
@@ -703,6 +797,8 @@ impl GsrApp {
         }
         self.recorder = None;
         self.save_config(cx);
+        crate::mark_shutdown_complete();
+        self.tray_handle.take();
         cx.quit();
     }
 
@@ -733,9 +829,7 @@ impl GsrApp {
     fn toggle_recording(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
         if self.recording {
             let exit = ProcessExit::from_status(
-                self.recorder
-                    .as_mut()
-                    .and_then(|recorder| recorder.stop()),
+                self.recorder.as_mut().and_then(|recorder| recorder.stop()),
             );
             self.finish_recording(exit, cx);
             return;
@@ -744,6 +838,9 @@ impl GsrApp {
     }
 
     fn start_recording(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        if self.capture_start_blocked() {
+            return;
+        }
         self.save_config(cx);
 
         let (args, filename) = match self.build_recorder_args(cx, RunMode::Recording) {
@@ -805,9 +902,14 @@ impl GsrApp {
                 true,
             );
         } else if exit.code == 50 {
-            self.notify("GPU Screen Recorder", "Desktop portal capture failed.", true);
+            self.notify(
+                "GPU Screen Recorder",
+                "Desktop portal capture failed.",
+                true,
+            );
         } else if exit.code != 60 && !exit.success {
-            self.notify("GPU Screen Recorder", "Failed to save video.", true);
+            let message = exit.failure_message("Failed to save video.");
+            self.notify("GPU Screen Recorder", message, true);
         } else if exit.success && exit.code == 0 && self.show_saved_notifications {
             self.notify(
                 "GPU Screen Recorder",
@@ -843,9 +945,7 @@ impl GsrApp {
     fn toggle_replay(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
         if self.replaying {
             let exit = ProcessExit::from_status(
-                self.recorder
-                    .as_mut()
-                    .and_then(|recorder| recorder.stop()),
+                self.recorder.as_mut().and_then(|recorder| recorder.stop()),
             );
             self.finish_replay(exit, cx);
             return;
@@ -854,6 +954,9 @@ impl GsrApp {
     }
 
     fn start_replay(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        if self.capture_start_blocked() {
+            return;
+        }
         self.save_config(cx);
 
         let args = match self.build_recorder_args(cx, RunMode::Replay) {
@@ -910,9 +1013,14 @@ impl GsrApp {
                 true,
             );
         } else if exit.code == 50 {
-            self.notify("GPU Screen Recorder", "Desktop portal capture failed.", true);
+            self.notify(
+                "GPU Screen Recorder",
+                "Desktop portal capture failed.",
+                true,
+            );
         } else if exit.code != 60 && !exit.success {
-            self.notify("GPU Screen Recorder", "Failed to start replay.", true);
+            let message = exit.failure_message("Failed to start replay.");
+            self.notify("GPU Screen Recorder", message, true);
         } else if exit.success && exit.code == 0 && self.show_stopped_notifications {
             self.notify("GPU Screen Recorder", "Stopped replay", false);
         }
@@ -927,7 +1035,7 @@ impl GsrApp {
         };
         recorder.save_replay();
         if self.show_saved_notifications {
-            self.notify("GPU Screen Recorder", "Saved replay", false);
+            self.notify("GPU Screen Recorder", "Saving replay…", false);
         }
         let _ = cx;
     }
@@ -936,11 +1044,7 @@ impl GsrApp {
 
     /// The front page's "Stream" button: validate the audio setup, then switch.
     fn open_stream_page(&mut self, cx: &mut Context<Self>) {
-        let num_audio_tracks = self
-            .audio_rows
-            .iter()
-            .filter(|row| matches!(row, AudioRow::Device { .. }))
-            .count();
+        let num_audio_tracks = self.audio_tracks(cx).len();
 
         if num_audio_tracks > 1 && self.split_audio {
             self.dialog = Some(Dialog {
@@ -958,9 +1062,7 @@ impl GsrApp {
     fn toggle_streaming(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
         if self.streaming {
             let exit = ProcessExit::from_status(
-                self.recorder
-                    .as_mut()
-                    .and_then(|recorder| recorder.stop()),
+                self.recorder.as_mut().and_then(|recorder| recorder.stop()),
             );
             self.finish_streaming(exit, cx);
             return;
@@ -969,6 +1071,9 @@ impl GsrApp {
     }
 
     fn start_streaming(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        if self.capture_start_blocked() {
+            return;
+        }
         self.save_config(cx);
 
         let args = match self.build_recorder_args(cx, RunMode::Streaming) {
@@ -1025,9 +1130,14 @@ impl GsrApp {
                 true,
             );
         } else if exit.code == 50 {
-            self.notify("GPU Screen Recorder", "Desktop portal capture failed.", true);
+            self.notify(
+                "GPU Screen Recorder",
+                "Desktop portal capture failed.",
+                true,
+            );
         } else if exit.code != 60 && !exit.success {
-            self.notify("GPU Screen Recorder", "Failed to stream video.", true);
+            let message = exit.failure_message("Failed to stream video.");
+            self.notify("GPU Screen Recorder", message, true);
         } else if exit.success && exit.code == 0 && self.show_stopped_notifications {
             self.notify("GPU Screen Recorder", "Stopped streaming", false);
         }
@@ -1070,6 +1180,47 @@ impl GsrApp {
         let mut container;
         let output;
         let mut current_filename = String::new();
+        let audio_tracks = self.audio_tracks(cx);
+
+        if self.on_windows() && mode != RunMode::Streaming {
+            let selected_container = match mode {
+                RunMode::Recording => self.value_of(SelectKey::RecordContainer),
+                RunMode::Replay => self.value_of(SelectKey::ReplayContainer),
+                RunMode::Streaming => String::new(),
+            };
+            if selected_container == "flv"
+                && let Err(message) = validate_windows_flv_combination(
+                    &video_codec,
+                    self.split_audio,
+                    audio_tracks.len(),
+                )
+            {
+                return Err(message);
+            }
+            if matches!(selected_container.as_str(), "mp4" | "mov")
+                && self.split_audio
+                && audio_tracks.len() > 1
+            {
+                return Err(format!(
+                    "Cannot use {selected_container} on Windows with multiple audio tracks: Media Foundation supports only one audio track in MP4/MOV. Merge audio tracks or use Matroska."
+                ));
+            }
+        }
+
+        if self.on_windows() && mode == RunMode::Streaming {
+            if !matches!(video_codec.as_str(), "auto" | "h264") {
+                return Err(
+                    "Cannot stream on Windows: RTMP supports only H.264 video. Select H264 or Auto."
+                        .to_owned(),
+                );
+            }
+            if self.split_audio && audio_tracks.len() > 1 {
+                return Err(
+                    "Cannot stream on Windows: RTMP supports only one audio track. Merge audio tracks or remove extra audio tracks."
+                        .to_owned(),
+                );
+            }
+        }
 
         match mode {
             RunMode::Recording => {
@@ -1089,10 +1240,10 @@ impl GsrApp {
                         "Failed to start recording. Failed to create {directory}: {err}"
                     ));
                 }
-                current_filename = format!(
-                    "{directory}/Video_{}.{extension}",
-                    gsr::get_date_str()
-                );
+                current_filename = Path::new(&directory)
+                    .join(format!("Video_{}.{extension}", gsr::get_date_str()))
+                    .to_string_lossy()
+                    .into_owned();
                 output = current_filename.clone();
             }
             RunMode::Replay => {
@@ -1125,16 +1276,24 @@ impl GsrApp {
                         )
                     }
                     "custom" => {
-                        container = self.value_of(SelectKey::CustomContainer);
+                        container = if self.on_windows() {
+                            "flv".to_owned()
+                        } else {
+                            self.value_of(SelectKey::CustomContainer)
+                        };
                         let url = self.custom_url.read(cx).content().to_string();
-                        if has_stream_scheme(&url) {
+                        if self.on_windows() {
+                            normalize_windows_rtmp_url(&url)?
+                        } else if has_stream_scheme(&url) {
                             url
                         } else {
                             format!("rtmp://{url}")
                         }
                     }
                     _ => {
-                        return Err("Failed to stream video: no streaming service selected".to_owned());
+                        return Err(
+                            "Failed to stream video: no streaming service selected".to_owned()
+                        );
                     }
                 };
                 if is_webm_codec(&video_codec) && !is_webm_container(&container) {
@@ -1165,7 +1324,10 @@ impl GsrApp {
         match mode {
             RunMode::Replay => {
                 args.push("-r".to_owned());
-                args.push(self.read_int(&self.replay_time, 5, 1200, 30, cx).to_string());
+                args.push(
+                    self.read_int(&self.replay_time, 5, 1200, 30, cx)
+                        .to_string(),
+                );
             }
             RunMode::Recording | RunMode::Streaming => {}
         }
@@ -1189,12 +1351,11 @@ impl GsrApp {
             args.push("-oc".to_owned());
             args.push("yes".to_owned());
         }
-        if framerate_mode != "auto" {
+        if !self.on_windows() && framerate_mode != "auto" {
             args.push("-fm".to_owned());
             args.push(framerate_mode);
         }
 
-        let audio_tracks = self.audio_tracks(cx);
         if self.split_audio {
             for track in &audio_tracks {
                 args.push("-a".to_owned());
@@ -1383,7 +1544,8 @@ impl GsrApp {
             }
         }
 
-        if self.recording && !self.paused
+        if self.recording
+            && !self.paused
             && let Some(start) = self.record_start
         {
             let elapsed = start.elapsed().saturating_sub(self.paused_offset);
@@ -1533,9 +1695,7 @@ impl GsrApp {
             let control: AnyElement = match row {
                 AudioRow::Device { .. } => self.select(SelectKey::AudioDevice(index), cx),
                 AudioRow::App { .. } => self.select(SelectKey::AudioApp(index), cx),
-                AudioRow::Custom { input } => {
-                    div().child(input.clone()).into_any_element()
-                }
+                AudioRow::Custom { input } => div().child(input.clone()).into_any_element(),
             };
             let prefix = match row {
                 AudioRow::Device { .. } => "Device:",
@@ -1578,24 +1738,24 @@ impl GsrApp {
         let is_focused = area == "focused";
         let show_video_resolution = self.change_video_resolution && !is_focused;
 
-        let mut capture: Vec<AnyElement> = vec![self.field_row(
-            "Record area",
-            self.select(SelectKey::RecordArea, cx),
-        )];
+        let mut capture: Vec<AnyElement> =
+            vec![self.field_row("Record area", self.select(SelectKey::RecordArea, cx))];
 
         if !is_focused {
-            capture.push(self.field_row(
-                "Video resolution limit",
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .child(div().w(px(90.)).child(self.area_width.clone()))
-                    .child(widgets::muted("x"))
-                    .child(div().w(px(90.)).child(self.area_height.clone()))
-                    .into_any_element(),
-            ));
+            capture.push(
+                self.field_row(
+                    "Video resolution limit",
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(div().w(px(90.)).child(self.area_width.clone()))
+                        .child(widgets::muted("x"))
+                        .child(div().w(px(90.)).child(self.area_height.clone()))
+                        .into_any_element(),
+                ),
+            );
             capture.push(widgets::checkbox(
                 "change-resolution",
                 "Change video resolution",
@@ -1608,18 +1768,20 @@ impl GsrApp {
         }
 
         if show_video_resolution {
-            capture.push(self.field_row(
-                "Video resolution",
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .child(div().w(px(90.)).child(self.video_width.clone()))
-                    .child(widgets::muted("x"))
-                    .child(div().w(px(90.)).child(self.video_height.clone()))
-                    .into_any_element(),
-            ));
+            capture.push(
+                self.field_row(
+                    "Video resolution",
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(div().w(px(90.)).child(self.video_width.clone()))
+                        .child(widgets::muted("x"))
+                        .child(div().w(px(90.)).child(self.video_height.clone()))
+                        .into_any_element(),
+                ),
+            );
         }
 
         if area == "portal" {
@@ -1672,7 +1834,13 @@ impl GsrApp {
                             true,
                             cx.listener(|this, _event, _window, cx| {
                                 let input = cx.new(|cx| {
-                                    TextInput::new(cx, "", "Application name", InputFilter::Any, false)
+                                    TextInput::new(
+                                        cx,
+                                        "",
+                                        "Application name",
+                                        InputFilter::Any,
+                                        false,
+                                    )
                                 });
                                 this.audio_rows.push(AudioRow::Custom { input });
                                 cx.notify();
@@ -1707,10 +1875,7 @@ impl GsrApp {
         }
 
         if advanced {
-            audio.push(self.field_row(
-                "Audio codec",
-                self.select(SelectKey::AudioCodec, cx),
-            ));
+            audio.push(self.field_row("Audio codec", self.select(SelectKey::AudioCodec, cx)));
         }
 
         let mut video = vec![self.field_row("Video quality", self.select(SelectKey::Quality, cx))];
@@ -1727,22 +1892,22 @@ impl GsrApp {
             video.push(self.field_row("Color range", self.select(SelectKey::ColorRange, cx)));
         }
 
-        video.push(self.field_row(
-            "Frame rate",
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(div().w(px(90.)).child(self.fps.clone()))
-                .into_any_element(),
-        ));
+        video.push(
+            self.field_row(
+                "Frame rate",
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(div().w(px(90.)).child(self.fps.clone()))
+                    .into_any_element(),
+            ),
+        );
 
-        if advanced {
-            video.push(self.field_row(
-                "Frame rate mode",
-                self.select(SelectKey::FramerateMode, cx),
-            ));
+        if advanced && !self.on_windows() {
+            video
+                .push(self.field_row("Frame rate mode", self.select(SelectKey::FramerateMode, cx)));
         }
 
         if advanced && self.overclock_available() {
@@ -1884,8 +2049,7 @@ impl GsrApp {
     }
 
     fn overclock_available(&self) -> bool {
-        self.gsr_info.gpu_info.vendor == gsr::GpuVendor::Nvidia
-            && self.gsr_info.system_info.display_server != gsr::DisplayServer::Wayland
+        self.gsr_info.gpu_info.vendor == gsr::GpuVendor::Nvidia && self.on_x11()
     }
 
     fn render_record(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1904,15 +2068,23 @@ impl GsrApp {
             );
         }
 
+        #[cfg(windows)]
+        if self.on_windows() {
+            children.push(
+                div()
+                    .text_sm()
+                    .text_color(theme::TEXT_MUTED)
+                    .child(crate::shortcuts::shortcut_hint_for_page(false))
+                    .into_any_element(),
+            );
+        }
+
         children.push(widgets::separator());
         children.push(self.field_row(
             "Save video to",
             div().child(self.record_dir.clone()).into_any_element(),
         ));
-        children.push(self.field_row(
-            "Container",
-            self.select(SelectKey::RecordContainer, cx),
-        ));
+        children.push(self.field_row("Container", self.select(SelectKey::RecordContainer, cx)));
 
         children.push(
             div()
@@ -1932,9 +2104,7 @@ impl GsrApp {
                         ButtonKind::Primary
                     },
                     true,
-                    cx.listener(|this, _event, window, cx| {
-                        this.toggle_recording(Some(window), cx)
-                    }),
+                    cx.listener(|this, _event, window, cx| this.toggle_recording(Some(window), cx)),
                 ))
                 .child(widgets::button(
                     "pause-recording",
@@ -1979,7 +2149,11 @@ impl GsrApp {
                 .into_any_element(),
         );
 
-        page_shell("Recording", Some(self.back_button("record-back", cx)), children)
+        page_shell(
+            "Recording",
+            Some(self.back_button("record-back", cx)),
+            children,
+        )
     }
 
     fn render_replay(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1998,25 +2172,35 @@ impl GsrApp {
             );
         }
 
+        #[cfg(windows)]
+        if self.on_windows() {
+            children.push(
+                div()
+                    .text_sm()
+                    .text_color(theme::TEXT_MUTED)
+                    .child(crate::shortcuts::shortcut_hint_for_page(true))
+                    .into_any_element(),
+            );
+        }
+
         children.push(widgets::separator());
         children.push(self.field_row(
             "Save replays to",
             div().child(self.replay_dir.clone()).into_any_element(),
         ));
-        children.push(self.field_row(
-            "Container",
-            self.select(SelectKey::ReplayContainer, cx),
-        ));
-        children.push(self.field_row(
-            "Replay time in seconds",
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(div().w(px(90.)).child(self.replay_time.clone()))
-                .into_any_element(),
-        ));
+        children.push(self.field_row("Container", self.select(SelectKey::ReplayContainer, cx)));
+        children.push(
+            self.field_row(
+                "Replay time in seconds",
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(div().w(px(90.)).child(self.replay_time.clone()))
+                    .into_any_element(),
+            ),
+        );
 
         children.push(
             div()
@@ -2060,7 +2244,11 @@ impl GsrApp {
                 .into_any_element(),
         );
 
-        page_shell("Replay", Some(self.back_button("replay-back", cx)), children)
+        page_shell(
+            "Replay",
+            Some(self.back_button("replay-back", cx)),
+            children,
+        )
     }
 
     fn render_stream(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -2068,10 +2256,7 @@ impl GsrApp {
 
         let mut children: Vec<AnyElement> = Vec::new();
 
-        children.push(self.field_row(
-            "Stream service",
-            self.select(SelectKey::StreamService, cx),
-        ));
+        children.push(self.field_row("Stream service", self.select(SelectKey::StreamService, cx)));
 
         let reveal = |field: &Entity<TextInput>, id: &str, cx: &mut Context<Self>| -> AnyElement {
             let masked = field.read(cx).masked();
@@ -2095,40 +2280,45 @@ impl GsrApp {
 
         match service.as_str() {
             "youtube" => {
-                children.push(self.field_row(
-                    "Stream key",
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .child(div().flex_1().min_w(px(0.)).child(self.youtube_key.clone()))
-                        .child(reveal(&self.youtube_key, "reveal-youtube", cx))
-                        .into_any_element(),
-                ));
+                children.push(
+                    self.field_row(
+                        "Stream key",
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(div().flex_1().min_w(px(0.)).child(self.youtube_key.clone()))
+                            .child(reveal(&self.youtube_key, "reveal-youtube", cx))
+                            .into_any_element(),
+                    ),
+                );
             }
             "twitch" => {
-                children.push(self.field_row(
-                    "Stream key",
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .child(div().flex_1().min_w(px(0.)).child(self.twitch_key.clone()))
-                        .child(reveal(&self.twitch_key, "reveal-twitch", cx))
-                        .into_any_element(),
-                ));
+                children.push(
+                    self.field_row(
+                        "Stream key",
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(div().flex_1().min_w(px(0.)).child(self.twitch_key.clone()))
+                            .child(reveal(&self.twitch_key, "reveal-twitch", cx))
+                            .into_any_element(),
+                    ),
+                );
             }
             "custom" => {
                 children.push(self.field_row(
                     "Url",
                     div().child(self.custom_url.clone()).into_any_element(),
                 ));
-                children.push(self.field_row(
-                    "Container",
-                    self.select(SelectKey::CustomContainer, cx),
-                ));
+                if !self.on_windows() {
+                    children.push(
+                        self.field_row("Container", self.select(SelectKey::CustomContainer, cx)),
+                    );
+                }
             }
             _ => {}
         }
@@ -2151,9 +2341,7 @@ impl GsrApp {
                         ButtonKind::Primary
                     },
                     true,
-                    cx.listener(|this, _event, window, cx| {
-                        this.toggle_streaming(Some(window), cx)
-                    }),
+                    cx.listener(|this, _event, window, cx| this.toggle_streaming(Some(window), cx)),
                 ))
                 .into_any_element(),
         );
@@ -2170,7 +2358,11 @@ impl GsrApp {
                 .into_any_element(),
         );
 
-        page_shell("Streaming", Some(self.back_button("stream-back", cx)), children)
+        page_shell(
+            "Streaming",
+            Some(self.back_button("stream-back", cx)),
+            children,
+        )
     }
 
     /// The "< Back" button shared by the recording, replay and streaming pages.
@@ -2212,22 +2404,16 @@ impl GsrApp {
                             .text_color(theme::TEXT)
                             .child(dialog.message.clone()),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .justify_end()
-                            .child(widgets::button(
-                                "dialog-ok",
-                                "OK",
-                                ButtonKind::Primary,
-                                true,
-                                cx.listener(|this, _event, _window, cx| {
-                                    this.dialog = None;
-                                    cx.notify();
-                                }),
-                            )),
-                    ),
+                    .child(div().flex().flex_row().justify_end().child(widgets::button(
+                        "dialog-ok",
+                        "OK",
+                        ButtonKind::Primary,
+                        true,
+                        cx.listener(|this, _event, _window, cx| {
+                            this.dialog = None;
+                            cx.notify();
+                        }),
+                    ))),
             )
             .into_any_element()
     }
@@ -2363,10 +2549,105 @@ fn is_webm_container(container: &str) -> bool {
 }
 
 fn app_audio_prefix(inverted: bool) -> &'static str {
-    if inverted {
-        "app-inverse:"
+    if inverted { "app-inverse:" } else { "app:" }
+}
+
+fn validate_windows_flv_combination(
+    video_codec: &str,
+    split_audio: bool,
+    audio_track_count: usize,
+) -> Result<(), String> {
+    if video_codec.starts_with("hevc") {
+        return Err(
+            "Cannot use FLV on Windows: FLV supports only H.264 video. Select H264 or choose MP4, MOV, or Matroska."
+                .to_owned(),
+        );
+    }
+    if split_audio && audio_track_count > 1 {
+        return Err(
+            "Cannot use FLV on Windows: FLV supports only one audio track. Merge audio tracks, remove extra audio tracks, or choose MP4, MOV, or Matroska."
+                .to_owned(),
+        );
+    }
+    Ok(())
+}
+
+fn normalize_windows_rtmp_url(raw: &str) -> Result<String, String> {
+    const HINT: &str = "Enter rtmp://host/application/stream-key or host/application/stream-key.";
+
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(format!("Custom streaming URL is empty. {HINT}"));
+    }
+    if trimmed.chars().any(char::is_whitespace) {
+        return Err(format!(
+            "Custom streaming URL must not contain whitespace. {HINT}"
+        ));
+    }
+
+    let lowercase = trimmed.to_ascii_lowercase();
+    let target = if lowercase.starts_with("rtmp://") {
+        &trimmed["rtmp://".len()..]
     } else {
-        "app:"
+        if let Some(scheme_end) = trimmed.find("://") {
+            let scheme = &trimmed[..scheme_end];
+            return Err(format!(
+                "Custom streaming URL scheme '{scheme}' is not supported on Windows; only rtmp:// is implemented. {HINT}"
+            ));
+        }
+        trimmed
+    };
+
+    validate_rtmp_target(target)
+        .map_err(|reason| format!("Custom streaming URL {reason}. {HINT}"))?;
+    Ok(format!("rtmp://{target}"))
+}
+
+fn validate_rtmp_target(target: &str) -> Result<(), &'static str> {
+    if target.is_empty() {
+        return Err("is missing a host, application path, and stream key");
+    }
+    let Some((authority, path)) = target.split_once('/') else {
+        return Err("is missing an application path and stream key");
+    };
+    if authority.is_empty() {
+        return Err("is missing a host");
+    }
+    if !valid_rtmp_authority(authority) {
+        return Err("has an invalid host or port");
+    }
+
+    let path = path.trim_matches('/');
+    let segments: Vec<&str> = path.split('/').collect();
+    if segments.len() != 2 || segments.iter().any(|segment| segment.is_empty()) {
+        return Err("must contain exactly an application and a stream key");
+    }
+    Ok(())
+}
+
+fn valid_rtmp_authority(authority: &str) -> bool {
+    if let Some(rest) = authority.strip_prefix('[') {
+        let Some((host, after)) = rest.split_once(']') else {
+            return false;
+        };
+        if host.is_empty() {
+            return false;
+        }
+        return after.is_empty()
+            || after
+                .strip_prefix(':')
+                .is_some_and(|port| !port.is_empty() && port.parse::<u16>().is_ok());
+    }
+
+    match authority.matches(':').count() {
+        0 => !authority.is_empty(),
+        1 => {
+            let Some((host, port)) = authority.rsplit_once(':') else {
+                return false;
+            };
+            !host.is_empty() && !port.is_empty() && port.parse::<u16>().is_ok()
+        }
+        _ => false,
     }
 }
 
@@ -2387,4 +2668,97 @@ fn format_elapsed(elapsed: Duration) -> String {
         (seconds % 3600) / 60,
         seconds % 60
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ProcessExit, normalize_windows_rtmp_url, validate_windows_flv_combination};
+
+    #[test]
+    fn recorder_failure_messages_include_backend_details_when_available() {
+        let detailed = ProcessExit::from_status(Some(crate::gsr::RecorderExit {
+            code: 1,
+            success: false,
+            error_message: Some("encoder failed".to_owned()),
+        }));
+        assert_eq!(
+            detailed.failure_message("Failed to save video."),
+            "Failed to save video: encoder failed"
+        );
+
+        let plain = ProcessExit::from_status(Some(crate::gsr::RecorderExit {
+            code: 1,
+            success: false,
+            error_message: None,
+        }));
+        assert_eq!(
+            plain.failure_message("Failed to save video."),
+            "Failed to save video."
+        );
+    }
+
+    #[test]
+    fn windows_rtmp_urls_are_normalized() {
+        assert_eq!(
+            normalize_windows_rtmp_url("rtmp://example.com/live/key").unwrap(),
+            "rtmp://example.com/live/key"
+        );
+        assert_eq!(
+            normalize_windows_rtmp_url("example.com:1935/live/key").unwrap(),
+            "rtmp://example.com:1935/live/key"
+        );
+        assert_eq!(
+            normalize_windows_rtmp_url("RTMP://example.com/live/key").unwrap(),
+            "rtmp://example.com/live/key"
+        );
+        assert_eq!(
+            normalize_windows_rtmp_url("[2001:db8::1]:1935/live/key").unwrap(),
+            "rtmp://[2001:db8::1]:1935/live/key"
+        );
+    }
+
+    #[test]
+    fn windows_streaming_rejects_unsupported_schemes() {
+        for url in [
+            "rtmps://example.com/live/key",
+            "rtsp://example.com/live/key",
+            "srt://example.com/live/key",
+            "http://example.com/live/key",
+            "https://example.com/live/key",
+            "tcp://example.com/live/key",
+            "udp://example.com/live/key",
+        ] {
+            let error = normalize_windows_rtmp_url(url).unwrap_err();
+            assert!(error.contains("only rtmp://"), "{error}");
+        }
+    }
+
+    #[test]
+    fn windows_streaming_rejects_invalid_rtmp_urls() {
+        for url in [
+            "",
+            "rtmp://",
+            "rtmp://example.com",
+            "rtmp:///live/key",
+            "rtmp://example.com/live",
+            "rtmp://example.com/live/",
+            "rtmp://example.com/live//key",
+            "rtmp://example.com/live/key/extra",
+            "rtmp://example.com:bad/live/key",
+            "rtmp://example.com/live/key with spaces",
+        ] {
+            assert!(
+                normalize_windows_rtmp_url(url).is_err(),
+                "{url} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn windows_flv_validation_rejects_hevc_and_multiple_tracks() {
+        assert!(validate_windows_flv_combination("hevc", false, 0).is_err());
+        assert!(validate_windows_flv_combination("h264", true, 2).is_err());
+        assert!(validate_windows_flv_combination("h264", true, 1).is_ok());
+        assert!(validate_windows_flv_combination("h264", false, 3).is_ok());
+    }
 }
